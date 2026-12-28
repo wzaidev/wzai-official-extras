@@ -1,0 +1,578 @@
+{
+  "schema": 1,
+  "generated_at": "2026-12-28T23:51:01Z",
+  "repository": "https://github.com/wzaidev/wzai-official-extras",
+  "plugins": [
+    {
+      "id": "aiocqhttp",
+      "name": "OneBot v11 (aiocqhttp)",
+      "description": "OneBot v11 adapter ported from AstrBot aiocqhttp: forward WebSocket, reverse WebSocket (X-Self-ID / access token) and HTTP event + API mode, compatible with the built-in onebotv11 config fields.",
+      "version": "1.0.0",
+      "kind": "adapter",
+      "license": "AGPL-3.0-or-later",
+      "permissions": [
+        "adapter",
+        "events",
+        "log",
+        "send_message",
+        "network"
+      ],
+      "tags": [
+        "aiocqhttp",
+        "onebot",
+        "onebot-v11",
+        "websocket",
+        "http",
+        "adapter",
+        "astrbot-port"
+      ],
+      "homepage": "https://github.com/wzaidev/wzai-official-extras/tree/main/adapters/aiocqhttp",
+      "platforms": {
+        "windows-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/aiocqhttp-windows-amd64.dll",
+          "sha256": "cb0872a03d7d3e1dd7e387e645020876d55743fbd6b7a78382cfca69702221f9",
+          "size": 7715328
+        }
+      },
+      "author": "wzaidev"
+    },
+    {
+      "id": "dingtalk",
+      "name": "DingTalk Robot (Stream Mode)",
+      "description": "DingTalk robot adapter using DingTalk Stream mode WebSocket for inbound bot messages and the robot REST API for outbound messages, ported from AstrBot dingtalk.",
+      "version": "1.0.0",
+      "kind": "adapter",
+      "license": "AGPL-3.0-or-later",
+      "permissions": [
+        "adapter",
+        "events",
+        "send_message",
+        "log",
+        "network"
+      ],
+      "tags": [
+        "dingtalk",
+        "stream",
+        "websocket",
+        "robot",
+        "adapter",
+        "astrbot-port"
+      ],
+      "homepage": "https://github.com/wzaidev/wzai-official-extras/tree/main/adapters/dingtalk",
+      "platforms": {
+        "windows-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/dingtalk-windows-amd64.dll",
+          "sha256": "560a8f98f6a9f3ec4869a657987feabc824dfb07fb4fb1254a1d970e35c898bc",
+          "size": 7215104
+        }
+      },
+      "author": "wzaidev"
+    },
+    {
+      "id": "discord",
+      "name": "Discord Adapter",
+      "description": "Discord Gateway/REST adapter ported from AstrBot (Gateway v10 WebSocket, messages, text/at/image/reply send).",
+      "version": "1.0.0",
+      "kind": "adapter",
+      "license": "AGPL-3.0-or-later",
+      "permissions": [
+        "network",
+        "events",
+        "send_message",
+        "adapter"
+      ],
+      "tags": [
+        "adapter",
+        "discord",
+        "gateway",
+        "chat"
+      ],
+      "homepage": "https://github.com/wzaidev/wzai-official-extras",
+      "platforms": {
+        "windows-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/discord-windows-amd64.dll",
+          "sha256": "77eee7891453c009dd1d62ef6b08b3005e34eba67a907207a10843ddd53c6ec3",
+          "size": 7252992
+        }
+      }
+    },
+    {
+      "id": "gooq",
+      "name": "gooq QQ Adapter",
+      "description": "QQ PC protocol adapter backed by github.com/wzaidev/gooq (multi-instance sessions, signer, QR login, group/private messaging and group roles).",
+      "version": "1.0.0",
+      "kind": "adapter",
+      "license": "AGPL-3.0-only",
+      "permissions": [
+        "adapter",
+        "log",
+        "events"
+      ],
+      "tags": [
+        "adapter",
+        "qq",
+        "gooq",
+        "pc-protocol"
+      ],
+      "homepage": "https://github.com/wzaidev/wzai-official-extras/tree/main/adapters/gooq",
+      "platforms": {
+        "windows-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/gooq-windows-amd64.dll",
+          "sha256": "fe95cd63d7b26b82bdeabda601f797d4fe765e8270111741235dcbdbe0484428",
+          "size": 14990336
+        }
+      }
+    },
+    {
+      "id": "kook",
+      "name": "KOOK",
+      "description": "KOOK OpenAPI + Gateway WebSocket adapter: receives channel/direct messages over the KOOK gateway and sends messages through the KOOK REST API. Ported from AstrBot kook.",
+      "version": "1.0.0",
+      "kind": "adapter",
+      "license": "AGPL-3.0-or-later",
+      "permissions": [
+        "adapter",
+        "events",
+        "log",
+        "send_message",
+        "network"
+      ],
+      "tags": [
+        "kook",
+        "websocket",
+        "openapi",
+        "adapter",
+        "astrbot-port"
+      ],
+      "homepage": "https://github.com/wzaidev/wzai-official-extras/tree/main/adapters/kook",
+      "platforms": {
+        "windows-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/kook-windows-amd64.dll",
+          "sha256": "cb0d89e765ea08252ec17f98d5001287fe9a2b70ea42d0b93ab0a36f9222bc1e",
+          "size": 7472640
+        }
+      },
+      "author": "wzaidev"
+    },
+    {
+      "id": "lark",
+      "name": "Feishu / Lark Bot (Webhook)",
+      "description": "Feishu/Lark bot adapter using webhook event callbacks (verification token, AES-256-CBC encrypt_key decryption and request signature check) and the open platform REST API, ported from AstrBot lark.",
+      "version": "1.0.0",
+      "kind": "adapter",
+      "license": "AGPL-3.0-or-later",
+      "permissions": [
+        "adapter",
+        "events",
+        "send_message",
+        "log",
+        "network"
+      ],
+      "tags": [
+        "lark",
+        "feishu",
+        "webhook",
+        "adapter",
+        "astrbot-port"
+      ],
+      "homepage": "https://github.com/wzaidev/wzai-official-extras/tree/main/adapters/lark",
+      "platforms": {
+        "windows-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/lark-windows-amd64.dll",
+          "sha256": "5b9b363509ab97f23d67902be02090fe391a99c59070deeac849cb7bb641dfa5",
+          "size": 7818240
+        }
+      },
+      "author": "wzaidev"
+    },
+    {
+      "id": "line",
+      "name": "LINE Messaging API",
+      "description": "LINE Messaging API adapter: receives signed webhook events (HMAC-SHA256 X-Line-Signature) and sends replies/pushes through the LINE REST API. Ported from AstrBot line.",
+      "version": "1.0.0",
+      "kind": "adapter",
+      "license": "AGPL-3.0-or-later",
+      "permissions": [
+        "adapter",
+        "events",
+        "log",
+        "send_message",
+        "network"
+      ],
+      "tags": [
+        "line",
+        "webhook",
+        "messaging-api",
+        "adapter",
+        "astrbot-port"
+      ],
+      "homepage": "https://github.com/wzaidev/wzai-official-extras/tree/main/adapters/line",
+      "platforms": {
+        "windows-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/line-windows-amd64.dll",
+          "sha256": "c633fbf9f247794c3b012b877e7d4521c82b2826ee56b8c2272e340f633d678b",
+          "size": 7459328
+        }
+      },
+      "author": "wzaidev"
+    },
+    {
+      "id": "mattermost",
+      "name": "Mattermost Adapter",
+      "description": "Mattermost adapter ported from AstrBot (REST v4 + WebSocket events, messages, text/at/image/reply send).",
+      "version": "1.0.0",
+      "kind": "adapter",
+      "license": "AGPL-3.0-or-later",
+      "permissions": [
+        "network",
+        "events",
+        "send_message",
+        "adapter"
+      ],
+      "tags": [
+        "adapter",
+        "mattermost",
+        "websocket",
+        "chat"
+      ],
+      "homepage": "https://github.com/wzaidev/wzai-official-extras",
+      "platforms": {
+        "windows-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/mattermost-windows-amd64.dll",
+          "sha256": "cc43115409756b166443117752ec8aa99eef836057d8a1c3250d8540a4ea4ea0",
+          "size": 7491072
+        }
+      }
+    },
+    {
+      "id": "misskey",
+      "name": "Misskey Adapter",
+      "description": "Misskey adapter ported from AstrBot (REST API + streaming WebSocket, notes/chat/room messages, text/at/image/reply send).",
+      "version": "1.0.0",
+      "kind": "adapter",
+      "license": "AGPL-3.0-or-later",
+      "permissions": [
+        "network",
+        "events",
+        "send_message",
+        "adapter"
+      ],
+      "tags": [
+        "adapter",
+        "misskey",
+        "fediverse",
+        "websocket",
+        "chat"
+      ],
+      "homepage": "https://github.com/wzaidev/wzai-official-extras",
+      "platforms": {
+        "windows-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/misskey-windows-amd64.dll",
+          "sha256": "23590bf2f7210afa8e8212bd8202a8263970fc384aaf1f82a00458c397e5bc46",
+          "size": 7510016
+        }
+      }
+    },
+    {
+      "id": "qqofficial",
+      "name": "QQ Official (WebSocket Gateway)",
+      "description": "QQ official bot adapter using the WebSocket Gateway for inbound events and the official REST API for outbound messages, ported from AstrBot qqofficial.",
+      "version": "1.0.0",
+      "kind": "adapter",
+      "license": "AGPL-3.0-or-later",
+      "permissions": [
+        "adapter",
+        "events",
+        "send_message",
+        "log",
+        "network"
+      ],
+      "tags": [
+        "qq",
+        "qqofficial",
+        "websocket",
+        "gateway",
+        "adapter",
+        "astrbot-port"
+      ],
+      "homepage": "https://github.com/wzaidev/wzai-official-extras/tree/main/adapters/qqofficial",
+      "platforms": {
+        "windows-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/qqofficial-windows-amd64.dll",
+          "sha256": "2b19db3206af12576ec8111dd5b66812b300981cfa1e127255426b809fb27898",
+          "size": 7484928
+        }
+      },
+      "author": "wzaidev"
+    },
+    {
+      "id": "qqofficial_webhook",
+      "name": "QQ Official (Webhook)",
+      "description": "QQ official bot adapter using HTTP webhook callbacks with Ed25519 signature verification/challenge response and the official REST API for outbound messages, ported from AstrBot qqofficial_webhook.",
+      "version": "1.0.0",
+      "kind": "adapter",
+      "license": "AGPL-3.0-or-later",
+      "permissions": [
+        "adapter",
+        "events",
+        "send_message",
+        "log",
+        "network"
+      ],
+      "tags": [
+        "qq",
+        "qqofficial",
+        "webhook",
+        "adapter",
+        "astrbot-port"
+      ],
+      "homepage": "https://github.com/wzaidev/wzai-official-extras/tree/main/adapters/qqofficial_webhook",
+      "platforms": {
+        "windows-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/qqofficial_webhook-windows-amd64.dll",
+          "sha256": "b356e1935f62138d57af6266f17342ef2714990f60bec8b834878535483ea6aa",
+          "size": 7814656
+        }
+      },
+      "author": "wzaidev"
+    },
+    {
+      "id": "satori",
+      "name": "Satori",
+      "description": "Satori protocol adapter: WebSocket event stream (IDENTIFY/READY/EVENT/PING) plus HTTP API (message.create, message.delete). Ported from AstrBot satori.",
+      "version": "1.0.0",
+      "kind": "adapter",
+      "license": "AGPL-3.0-or-later",
+      "permissions": [
+        "adapter",
+        "events",
+        "log",
+        "send_message",
+        "network"
+      ],
+      "tags": [
+        "satori",
+        "websocket",
+        "adapter",
+        "astrbot-port"
+      ],
+      "homepage": "https://github.com/wzaidev/wzai-official-extras/tree/main/adapters/satori",
+      "platforms": {
+        "windows-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/satori-windows-amd64.dll",
+          "sha256": "ed327c3e15f9d912f5f7e0e9d1f767d4a45f52c5c5312666f5df3d6b640df657",
+          "size": 7321088
+        }
+      },
+      "author": "wzaidev"
+    },
+    {
+      "id": "slack",
+      "name": "Slack Adapter",
+      "description": "Slack adapter ported from AstrBot (Socket Mode and Events webhook, messages, text/at/image/reply send).",
+      "version": "1.0.0",
+      "kind": "adapter",
+      "license": "AGPL-3.0-or-later",
+      "permissions": [
+        "network",
+        "events",
+        "send_message",
+        "adapter"
+      ],
+      "tags": [
+        "adapter",
+        "slack",
+        "socket-mode",
+        "webhook",
+        "chat"
+      ],
+      "homepage": "https://github.com/wzaidev/wzai-official-extras",
+      "platforms": {
+        "windows-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/slack-windows-amd64.dll",
+          "sha256": "8377711a741d4fafc19eda7771137df69ed88ee392491f9d01148cd24de13ba2",
+          "size": 7961088
+        }
+      }
+    },
+    {
+      "id": "telegram",
+      "name": "Telegram Adapter",
+      "description": "Telegram Bot API adapter ported from AstrBot (getUpdates long polling, text/at/image/reply send).",
+      "version": "1.0.0",
+      "kind": "adapter",
+      "license": "AGPL-3.0-or-later",
+      "permissions": [
+        "network",
+        "events",
+        "send_message",
+        "adapter"
+      ],
+      "tags": [
+        "adapter",
+        "telegram",
+        "bot-api",
+        "chat"
+      ],
+      "homepage": "https://github.com/wzaidev/wzai-official-extras",
+      "platforms": {
+        "windows-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/telegram-windows-amd64.dll",
+          "sha256": "f94fd73e43dfe6ed4a23153426f9a6345757e3e507da1c77e2cc1e655158cc5e",
+          "size": 7090176
+        }
+      }
+    },
+    {
+      "id": "webchat",
+      "name": "WebChat",
+      "description": "Standalone WebChat HTTP + WebSocket chat service adapter: accepts user messages from HTTP POST or WebSocket and broadcasts bot replies from adapter.send. Ported from AstrBot webchat.",
+      "version": "1.0.0",
+      "kind": "adapter",
+      "license": "AGPL-3.0-or-later",
+      "permissions": [
+        "adapter",
+        "events",
+        "log",
+        "send_message",
+        "network"
+      ],
+      "tags": [
+        "webchat",
+        "websocket",
+        "http",
+        "adapter",
+        "astrbot-port"
+      ],
+      "homepage": "https://github.com/wzaidev/wzai-official-extras/tree/main/adapters/webchat",
+      "platforms": {
+        "windows-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/webchat-windows-amd64.dll",
+          "sha256": "3d02b2af2535bd59c275f8ffecced6bd3ec63aa32f20bd2011e756c97d42b815",
+          "size": 7211008
+        }
+      },
+      "author": "wzaidev"
+    },
+    {
+      "id": "wecom",
+      "name": "wecom",
+      "description": "WeCom (Enterprise WeChat) self-built app adapter for wzai: callback verification/decryption and REST message sending, ported from AstrBot wecom.",
+      "version": "1.0.0",
+      "kind": "adapter",
+      "license": "AGPL-3.0-or-later",
+      "permissions": [
+        "adapter",
+        "log",
+        "events",
+        "network"
+      ],
+      "tags": [
+        "adapter",
+        "wecom",
+        "wechat",
+        "企业微信",
+        "astrbot-port"
+      ],
+      "homepage": "https://github.com/wzaidev/wzai-official-extras",
+      "platforms": {
+        "windows-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/wecom-windows-amd64.dll",
+          "sha256": "0144669874e5f44612edb5b869dd300d6f1248f6defc3ddc5355daaba8bb7744",
+          "size": 7582208
+        }
+      }
+    },
+    {
+      "id": "wecom_ai_bot",
+      "name": "wecom_ai_bot",
+      "description": "WeCom AI Bot (企业微信智能机器人) adapter for wzai: long-connection WebSocket and encrypted JSON webhook callbacks plus message-webhook sending, ported from AstrBot wecom_ai_bot.",
+      "version": "1.0.0",
+      "kind": "adapter",
+      "license": "AGPL-3.0-or-later",
+      "permissions": [
+        "adapter",
+        "log",
+        "events",
+        "network"
+      ],
+      "tags": [
+        "adapter",
+        "wecom",
+        "wechat",
+        "ai-bot",
+        "websocket",
+        "企业微信",
+        "astrbot-port"
+      ],
+      "homepage": "https://github.com/wzaidev/wzai-official-extras",
+      "platforms": {
+        "windows-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/wecom_ai_bot-windows-amd64.dll",
+          "sha256": "afc08493c4e25fc3898dfbb71e30a2afb0c4162dd316fba9565adbf578865dec",
+          "size": 7734784
+        }
+      }
+    },
+    {
+      "id": "weixin_oc",
+      "name": "weixin_oc",
+      "description": "Weixin personal account OpenClaw/iLink (ilinkai) adapter for wzai: long-poll getupdates receive, sendmessage replies and CDN media upload, ported from AstrBot weixin_oc.",
+      "version": "1.0.0",
+      "kind": "adapter",
+      "license": "AGPL-3.0-or-later",
+      "permissions": [
+        "adapter",
+        "log",
+        "events",
+        "network"
+      ],
+      "tags": [
+        "adapter",
+        "weixin",
+        "wechat",
+        "openclaw",
+        "ilink",
+        "astrbot-port"
+      ],
+      "homepage": "https://github.com/wzaidev/wzai-official-extras",
+      "platforms": {
+        "windows-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/weixin_oc-windows-amd64.dll",
+          "sha256": "e7f119ea20901b53aa2993da4808c7f85c37ecb54395e9fce4eb8f73a84f37c1",
+          "size": 7001600
+        }
+      }
+    },
+    {
+      "id": "weixin_official_account",
+      "name": "weixin_official_account",
+      "description": "WeChat Official Account (微信公众号) adapter for wzai: encrypted callback verification/decryption and customer-service REST sending, ported from AstrBot weixin_official_account.",
+      "version": "1.0.0",
+      "kind": "adapter",
+      "license": "AGPL-3.0-or-later",
+      "permissions": [
+        "adapter",
+        "log",
+        "events",
+        "network"
+      ],
+      "tags": [
+        "adapter",
+        "weixin",
+        "wechat",
+        "official-account",
+        "微信公众号",
+        "astrbot-port"
+      ],
+      "homepage": "https://github.com/wzaidev/wzai-official-extras",
+      "platforms": {
+        "windows-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/weixin_official_account-windows-amd64.dll",
+          "sha256": "fa1cd40d1110e1e33b7c23b4e49f3495953fbcafea9d8a10ef2e411ef57008de",
+          "size": 7577600
+        }
+      }
+    }
+  ]
+}

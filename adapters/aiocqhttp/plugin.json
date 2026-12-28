@@ -1,0 +1,44 @@
+{
+  "id": "aiocqhttp",
+  "name": "OneBot v11 (aiocqhttp)",
+  "description": "OneBot v11 adapter ported from AstrBot aiocqhttp: forward WebSocket, reverse WebSocket (X-Self-ID / access token) and HTTP event + API mode, compatible with the built-in onebotv11 config fields.",
+  "version": "1.0.0",
+  "kind": "adapter",
+  "license": "AGPL-3.0-or-later",
+  "author": "wzaidev",
+  "permissions": ["adapter", "events", "log", "send_message", "network"],
+  "tags": ["aiocqhttp", "onebot", "onebot-v11", "websocket", "http", "adapter", "astrbot-port"],
+  "homepage": "https://github.com/wzaidev/wzai-official-extras/tree/main/adapters/aiocqhttp",
+  "build": {
+    "package": ".",
+    "binary": "aiocqhttp"
+  },
+  "schema": {
+    "adapter_fields": [],
+    "instance_fields": [
+      {"key": "name", "label": "Instance name", "type": "text", "placeholder": "aiocqhttp"},
+      {"key": "protocol", "label": "Protocol", "type": "select", "default": "ws", "options": ["ws", "ws-reverse", "http"], "description": "ws = connect forward to OneBot v11 WS server; ws-reverse = listen for OneBot reverse WS; http = listen for OneBot HTTP POST events and call HTTP API."},
+      {"key": "host", "label": "Host", "type": "text", "required": true, "default": "127.0.0.1", "description": "ws: OneBot server host; ws-reverse/http: local listen address."},
+      {"key": "port", "label": "Port", "type": "number", "required": true, "default": 3001},
+      {"key": "path", "label": "Path", "type": "text", "default": "/", "description": "WS/HTTP path; ws-reverse defaults to /, http defaults to /onebot."},
+      {"key": "token", "label": "Token", "type": "secret", "description": "OneBot access token (Authorization: Bearer <token> / access_token query)."},
+      {"key": "reconnect", "label": "Auto reconnect (ws)", "type": "switch", "default": true},
+      {"key": "reconnect_interval", "label": "Reconnect interval (ms)", "type": "number", "default": 3000},
+      {"key": "max_reconnect_attempts", "label": "Max reconnect attempts", "type": "number", "default": 0, "description": "0 means unlimited."},
+      {"key": "api_base_url", "label": "HTTP API base URL (http mode)", "type": "text", "default": "http://127.0.0.1:5700", "description": "OneBot v11 HTTP API server for protocol=http."},
+      {"key": "self_id", "label": "Self ID fallback", "type": "text", "description": "Optional bot account id fallback when get_login_info is unavailable."},
+      {"key": "ws_reverse_host", "label": "AstrBot ws_reverse_host", "type": "text", "description": "Legacy alias; used when protocol=ws-reverse and host is empty."},
+      {"key": "ws_reverse_port", "label": "AstrBot ws_reverse_port", "type": "number", "description": "Legacy alias; used when protocol=ws-reverse and port is 0."},
+      {"key": "ws_reverse_token", "label": "AstrBot ws_reverse_token", "type": "secret", "description": "Legacy alias for token."}
+    ],
+    "instance_default": {
+      "name": "aiocqhttp",
+      "protocol": "ws",
+      "host": "127.0.0.1",
+      "port": 3001,
+      "path": "/",
+      "reconnect": true,
+      "reconnect_interval": 3000
+    }
+  }
+}

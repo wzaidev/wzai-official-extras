@@ -1,0 +1,170 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-amd64
+            os: ubuntu-latest
+          - platform: linux-arm64
+            os: ubuntu-latest
+          - platform: windows-amd64
+            os: windows-latest
+          # macOS builds are intentionally disabled: Go c-shared libraries need
+          # clang with a matching macOS SDK. To enable native darwin-arm64,
+          # add:
+          #   - platform: darwin-arm64
+          #     os: macos-14
+          # darwin-amd64 needs an x86_64 SDK/runner (e.g. macos-13 if still
+          # available) or a verified CC="clang -arch x86_64" cross build.
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: stable
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install ARM64 cross toolchain
+        if: matrix.platform == 'linux-arm64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+
+      - name: Install MinGW-w64 GCC
+        if: matrix.platform == 'windows-amd64'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          path-type: inherit
+          install: mingw-w64-x86_64-gcc
+
+      - name: Build adapter libraries (Linux)
+        if: startsWith(matrix.platform, 'linux-')
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.platform }}" = "linux-arm64" ]; then
+            export CC=aarch64-linux-gnu-gcc
+          fi
+          python3 scripts/build-adapters.py --platform "${{ matrix.platform }}" --out-dir dist --require-any
+
+      - name: Build adapter libraries (Windows)
+        if: matrix.platform == 'windows-amd64'
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          export PATH="/mingw64/bin:$PATH"
+          python scripts/build-adapters.py --platform windows-amd64 --out-dir dist --require-any
+
+      - name: Upload dist artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist-${{ matrix.platform }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Create GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Download dist artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+
+      - name: Verify plugin versions match tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import sys
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          version = tag[1:] if tag.startswith("v") else tag
+          problems = []
+          count = 0
+          for pj in sorted(pathlib.Path("adapters").glob("*/plugin.json")):
+              if pj.parent.name.startswith(("_", ".")):
+                  continue
+              meta = json.loads(pj.read_text(encoding="utf-8-sig"))
+              count += 1
+              if str(meta.get("version", "")).strip() != version:
+                  problems.append(
+                      f"{pj}: version {meta.get('version')!r} != tag version {version!r}"
+                  )
+          if count == 0:
+              problems.append("no adapters/*/plugin.json found")
+          if problems:
+              for problem in problems:
+                  print(f"::error::{problem}")
+              sys.exit(1)
+          print(f"all {count} adapter(s) match {tag}")
+          PY
+
+      - name: Generate release assets and index.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/build-index.py \
+            --dist-dir dist \
+            --output release-assets/index.json \
+            --release-dir release-assets \
+            --require-any \
+            --base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/{id}-{platform}.{ext}"
+
+      - name: Validate generated index against dist
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/build-index.py --check --dist-dir dist --output release-assets/index.json
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          ls -la release-assets
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* --title "$TAG" --generate-notes --verify-tag
+          fi

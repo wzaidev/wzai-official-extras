@@ -1,0 +1,36 @@
+{
+  "id": "qqofficial",
+  "name": "QQ Official (WebSocket Gateway)",
+  "description": "QQ official bot adapter using the WebSocket Gateway for inbound events and the official REST API for outbound messages, ported from AstrBot qqofficial.",
+  "version": "1.0.0",
+  "kind": "adapter",
+  "license": "AGPL-3.0-or-later",
+  "author": "wzaidev",
+  "permissions": ["adapter", "events", "send_message", "log", "network"],
+  "tags": ["qq", "qqofficial", "websocket", "gateway", "adapter", "astrbot-port"],
+  "homepage": "https://github.com/wzaidev/wzai-official-extras/tree/main/adapters/qqofficial",
+  "build": {
+    "package": ".",
+    "binary": "qqofficial"
+  },
+  "schema": {
+    "adapter_fields": [],
+    "instance_fields": [
+      {"key": "name", "label": "Instance name", "type": "text", "required": true, "placeholder": "qq-main", "description": "Unique instance name."},
+      {"key": "app_id", "label": "App ID", "type": "text", "required": true, "description": "QQ Open Platform bot AppID (AstrBot: appid)."},
+      {"key": "app_secret", "label": "App Secret", "type": "secret", "required": true, "description": "QQ Open Platform bot AppSecret (AstrBot: secret)."},
+      {"key": "sandbox", "label": "Sandbox", "type": "switch", "default": false, "description": "Use the QQ sandbox API/gateway domain."},
+      {"key": "enable_group_c2c", "label": "Group / C2C messages", "type": "switch", "default": true, "description": "Subscribe to GROUP_AT_MESSAGE_CREATE / C2C_MESSAGE_CREATE."},
+      {"key": "enable_guild_direct_message", "label": "Guild direct messages", "type": "switch", "default": false, "description": "Subscribe to DIRECT_MESSAGE_CREATE."},
+      {"key": "reconnect", "label": "Reconnect", "type": "switch", "default": true},
+      {"key": "reconnect_interval_seconds", "label": "Reconnect interval (s)", "type": "number", "default": 5}
+    ],
+    "instance_default": {
+      "sandbox": false,
+      "enable_group_c2c": true,
+      "enable_guild_direct_message": false,
+      "reconnect": true,
+      "reconnect_interval_seconds": 5
+    }
+  }
+}

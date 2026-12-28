@@ -1,0 +1,30 @@
+{
+  "id": "webchat",
+  "name": "WebChat",
+  "description": "Standalone WebChat HTTP + WebSocket chat service adapter: accepts user messages from HTTP POST or WebSocket and broadcasts bot replies from adapter.send. Ported from AstrBot webchat.",
+  "version": "1.0.0",
+  "kind": "adapter",
+  "license": "AGPL-3.0-or-later",
+  "author": "wzaidev",
+  "permissions": ["adapter", "events", "log", "send_message", "network"],
+  "tags": ["webchat", "websocket", "http", "adapter", "astrbot-port"],
+  "homepage": "https://github.com/wzaidev/wzai-official-extras/tree/main/adapters/webchat",
+  "build": {
+    "package": ".",
+    "binary": "webchat"
+  },
+  "schema": {
+    "adapter_fields": [],
+    "instance_fields": [
+      {"key": "name", "label": "Instance name", "type": "text", "placeholder": "webchat", "description": "Unique instance name; also used as the adapter bot_id."},
+      {"key": "host", "label": "Listen host", "type": "text", "default": "127.0.0.1", "description": "Bind address for the standalone WebChat HTTP + WebSocket server. Use 0.0.0.0 to expose it."},
+      {"key": "port", "label": "Listen port", "type": "number", "required": true, "default": 18080, "description": "Pick a port that does not collide with the wzai WebUI (default WebUI port is 6185)."},
+      {"key": "token", "label": "Access token", "type": "secret", "description": "Optional bearer token required by /api/* and /ws. Empty means no authentication."}
+    ],
+    "instance_default": {
+      "name": "webchat",
+      "host": "127.0.0.1",
+      "port": 18080
+    }
+  }
+}

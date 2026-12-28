@@ -1,0 +1,15 @@
+{
+  "id": "discord",
+  "name": "Discord Adapter",
+  "description": "Discord Gateway/REST adapter ported from AstrBot (Gateway v10 WebSocket, messages, text/at/image/reply send).",
+  "version": "1.0.0",
+  "kind": "adapter",
+  "license": "AGPL-3.0-or-later",
+  "permissions": ["network", "events", "send_message", "adapter"],
+  "tags": ["adapter", "discord", "gateway", "chat"],
+  "homepage": "https://github.com/wzaidev/wzai-official-extras",
+  "build": {
+    "package": ".",
+    "binary": "discord"
+  }
+}

@@ -1,0 +1,40 @@
+# Build outputs
+/dist/
+/dist-release/
+/release-assets/
+/build/
+*.dll
+*.so
+*.dylib
+*.exe
+*.o
+*.obj
+*.a
+*.lib
+*.exp
+*.test
+*.out
+*.prof
+*.dll.h
+*.so.h
+*.dylib.h
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# Editors / OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Temporary files
+/tmp/
+/.tmp/
+*.tmp
+*.log

@@ -1,0 +1,148 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  index:
+    name: Validate index.json
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Validate index.json
+        run: python3 scripts/build-index.py --check
+
+  sdk:
+    name: SDK (Go)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: sdk
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: stable
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test ./...
+
+  adapters:
+    name: Adapters (Linux c-shared)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: stable
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Test template adapter (no cgo)
+        working-directory: adapters/_template
+        env:
+          CGO_ENABLED: '0'
+        run: go test ./...
+
+      - name: Build template adapter (smoke, linux-amd64)
+        run: python3 scripts/build-adapters.py --platform linux-amd64 --include-template --only example --out-dir /tmp/wzai-template-dist
+
+      - name: Test adapters
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for gomod in adapters/*/go.mod; do
+            dir="$(dirname "$gomod")"
+            base="$(basename "$dir")"
+            case "$base" in
+              _*|.*) continue ;;
+            esac
+            if [ ! -f "$dir/plugin.json" ]; then
+              echo "::warning::$dir has go.mod but no plugin.json; skipped"
+              continue
+            fi
+            echo "== go test $dir"
+            (cd "$dir" && CGO_ENABLED=1 go test ./...)
+          done
+
+      - name: Build adapters (linux-amd64)
+        run: python3 scripts/build-adapters.py --platform linux-amd64 --out-dir dist
+
+      - name: Generate index from built artifacts
+        run: python3 scripts/build-index.py --dist-dir dist --output /tmp/index.json
+
+      - name: Validate generated index
+        run: python3 scripts/build-index.py --dist-dir dist --output /tmp/index.json --check
+
+  adapters-windows:
+    name: Adapters (Windows, no-cgo tests)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: stable
+
+      - name: Test template adapter (no cgo)
+        working-directory: adapters/_template
+        env:
+          CGO_ENABLED: '0'
+        run: go test ./...
+
+      - name: Test adapters (no cgo)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:CGO_ENABLED = '0'
+          Get-ChildItem adapters -Directory | ForEach-Object {
+            $name = $_.Name
+            if ($name.StartsWith('_') -or $name.StartsWith('.')) { return }
+            $dir = $_.FullName
+            if (-not (Test-Path (Join-Path $dir 'go.mod'))) { return }
+            if (-not (Test-Path (Join-Path $dir 'plugin.json'))) {
+              Write-Host "::warning::$dir has go.mod but no plugin.json; skipped"
+              return
+            }
+            Write-Host "== go test $dir"
+            Push-Location $dir
+            try {
+              go test ./...
+              if ($LASTEXITCODE -ne 0) { throw "go test failed in $dir" }
+            } finally {
+              Pop-Location
+            }
+          }
+          exit 0

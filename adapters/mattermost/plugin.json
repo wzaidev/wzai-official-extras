@@ -1,0 +1,15 @@
+{
+  "id": "mattermost",
+  "name": "Mattermost Adapter",
+  "description": "Mattermost adapter ported from AstrBot (REST v4 + WebSocket events, messages, text/at/image/reply send).",
+  "version": "1.0.0",
+  "kind": "adapter",
+  "license": "AGPL-3.0-or-later",
+  "permissions": ["network", "events", "send_message", "adapter"],
+  "tags": ["adapter", "mattermost", "websocket", "chat"],
+  "homepage": "https://github.com/wzaidev/wzai-official-extras",
+  "build": {
+    "package": ".",
+    "binary": "mattermost"
+  }
+}

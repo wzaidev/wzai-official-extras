@@ -1,0 +1,15 @@
+{
+  "id": "slack",
+  "name": "Slack Adapter",
+  "description": "Slack adapter ported from AstrBot (Socket Mode and Events webhook, messages, text/at/image/reply send).",
+  "version": "1.0.0",
+  "kind": "adapter",
+  "license": "AGPL-3.0-or-later",
+  "permissions": ["network", "events", "send_message", "adapter"],
+  "tags": ["adapter", "slack", "socket-mode", "webhook", "chat"],
+  "homepage": "https://github.com/wzaidev/wzai-official-extras",
+  "build": {
+    "package": ".",
+    "binary": "slack"
+  }
+}

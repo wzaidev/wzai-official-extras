@@ -1,0 +1,28 @@
+{
+  "id": "example",
+  "name": "example",
+  "description": "Minimal external wzai adapter template. Copy this directory to adapters/<your-id> and edit it.",
+  "version": "0.1.0",
+  "kind": "adapter",
+  "license": "AGPL-3.0-or-later",
+  "permissions": ["adapter", "log", "events"],
+  "tags": ["template", "adapter"],
+  "homepage": "https://github.com/wzaidev/wzai-official-extras",
+  "author": "wzaidev",
+  "schema": {
+    "adapter_fields": [],
+    "instance_fields": [
+      {
+        "key": "name",
+        "label": "Instance name",
+        "type": "text",
+        "required": true,
+        "placeholder": "example-main",
+        "description": "Unique name of this adapter instance"
+      }
+    ],
+    "instance_default": {
+      "name": "example-main"
+    }
+  }
+}

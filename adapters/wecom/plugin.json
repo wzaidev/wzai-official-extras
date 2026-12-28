@@ -1,0 +1,24 @@
+{
+  "id": "wecom",
+  "name": "wecom",
+  "description": "WeCom (Enterprise WeChat) self-built app adapter for wzai: callback verification/decryption and REST message sending, ported from AstrBot wecom.",
+  "version": "1.0.0",
+  "kind": "adapter",
+  "license": "AGPL-3.0-or-later",
+  "permissions": [
+    "adapter",
+    "log",
+    "events",
+    "network"
+  ],
+  "tags": [
+    "adapter",
+    "wecom",
+    "wechat",
+    "企业微信",
+    "astrbot-port"
+  ],
+  "homepage": "https://github.com/wzaidev/wzai-official-extras",
+  "build": "go build -buildmode=c-shared -o wecom.dll .",
+  "build_package": "."
+}
