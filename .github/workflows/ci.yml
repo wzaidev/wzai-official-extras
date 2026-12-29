@@ -3,11 +3,23 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - LICENSE
+      - .gitignore
   pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - LICENSE
+      - .gitignore
   workflow_dispatch:
 
+# PR runs are grouped by PR number so updates cancel old runs; branch pushes
+# are grouped by ref. workflow/scripts/adapters are never path-ignored.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -43,6 +55,8 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version: stable
+          cache: true
+          cache-dependency-path: sdk/go.mod
 
       - name: Vet
         run: go vet ./...
@@ -61,6 +75,10 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version: stable
+          cache: true
+          cache-dependency-path: |
+            adapters/*/go.mod
+            adapters/*/go.sum
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -74,13 +92,16 @@ jobs:
         run: go test ./...
 
       - name: Build template adapter (smoke, linux-amd64)
-        run: python3 scripts/build-adapters.py --platform linux-amd64 --include-template --only example --out-dir /tmp/wzai-template-dist
+        run: python3 scripts/build-adapters.py --platform linux-amd64 --include-template --only example --out-dir /tmp/wzai-template-dist --jobs 1
 
-      - name: Test adapters
+      - name: Test adapters (parallel, cgo)
         shell: bash
         run: |
-          set -euo pipefail
+          set -uo pipefail
           shopt -s nullglob
+          jobs="${ADAPTER_TEST_JOBS:-4}"
+          status=0
+          running=0
           for gomod in adapters/*/go.mod; do
             dir="$(dirname "$gomod")"
             base="$(basename "$dir")"
@@ -92,11 +113,27 @@ jobs:
               continue
             fi
             echo "== go test $dir"
-            (cd "$dir" && CGO_ENABLED=1 go test ./...)
+            (cd "$dir" && CGO_ENABLED=1 go test ./...) &
+            running=$((running + 1))
+            if (( running >= jobs )); then
+              if ! wait -n; then status=1; fi
+              running=$((running - 1))
+            fi
           done
+          while (( running > 0 )); do
+            if ! wait -n; then status=1; fi
+            running=$((running - 1))
+          done
+          if (( status != 0 )); then
+            echo "::error::one or more adapter test jobs failed"
+            exit 1
+          fi
 
       - name: Build adapters (linux-amd64)
-        run: python3 scripts/build-adapters.py --platform linux-amd64 --out-dir dist
+        run: python3 scripts/build-adapters.py --platform linux-amd64 --out-dir dist --jobs 4
+
+      - name: Build all-in-one bundle (linux-amd64 smoke)
+        run: python3 scripts/build-bundle.py --platform linux-amd64 --out-dir /tmp/wzai-bundle-dist --require-any
 
       - name: Generate index from built artifacts
         run: python3 scripts/build-index.py --dist-dir dist --output /tmp/index.json
@@ -115,6 +152,10 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version: stable
+          cache: true
+          cache-dependency-path: |
+            adapters/*/go.mod
+            adapters/*/go.sum
 
       - name: Test template adapter (no cgo)
         working-directory: adapters/_template
@@ -122,12 +163,11 @@ jobs:
           CGO_ENABLED: '0'
         run: go test ./...
 
-      - name: Test adapters (no cgo)
+      - name: Test adapters (no cgo, parallel)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $env:CGO_ENABLED = '0'
-          Get-ChildItem adapters -Directory | ForEach-Object {
+          $dirs = Get-ChildItem adapters -Directory | ForEach-Object {
             $name = $_.Name
             if ($name.StartsWith('_') -or $name.StartsWith('.')) { return }
             $dir = $_.FullName
@@ -136,13 +176,27 @@ jobs:
               Write-Host "::warning::$dir has go.mod but no plugin.json; skipped"
               return
             }
-            Write-Host "== go test $dir"
+            $dir
+          }
+          $results = $dirs | ForEach-Object -ThrottleLimit 4 -Parallel {
+            $dir = $_
+            $env:CGO_ENABLED = '0'
             Push-Location $dir
             try {
-              go test ./...
-              if ($LASTEXITCODE -ne 0) { throw "go test failed in $dir" }
+              $out = & go test ./... 2>&1 | ForEach-Object { "$_" }
+              $code = $LASTEXITCODE
             } finally {
               Pop-Location
             }
+            [pscustomobject]@{ Dir = $dir; Code = $code; Output = @($out) }
           }
-          exit 0
+          $failed = 0
+          foreach ($r in $results) {
+            Write-Host "== go test $($r.Dir)"
+            if ($r.Output) { Write-Host (($r.Output) -join "`n") }
+            if ($r.Code -ne 0) {
+              Write-Host "::error::go test failed in $($r.Dir) (exit $($r.Code))"
+              $failed++
+            }
+          }
+          if ($failed -gt 0) { throw "$failed adapter test job(s) failed" }

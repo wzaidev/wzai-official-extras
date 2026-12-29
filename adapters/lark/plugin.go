@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,6 +39,8 @@ type larkInstance struct {
 
 	dedupMu sync.Mutex
 	seen    map[string]time.Time
+
+	ws *larkWSConn
 }
 
 func newLarkInstance(cfg InstanceConfig, owner *pluginAdapter) *larkInstance {
@@ -159,19 +162,21 @@ func (a *pluginAdapter) Start(payload []byte) error {
 	}
 	for _, cfg := range configs {
 		in := newLarkInstance(cfg, a)
-		ln, err := net.Listen("tcp", cfg.listenAddr())
-		if err != nil {
-			cleanup()
-			return fmt.Errorf("%s: listen %s: %w", adapterName, cfg.listenAddr(), err)
-		}
-		in.listener = ln
-		in.server = &http.Server{
-			Handler:           http.HandlerFunc(in.handleWebhook),
-			ReadHeaderTimeout: 10 * time.Second,
-			ReadTimeout:       15 * time.Second,
-			WriteTimeout:      15 * time.Second,
-			IdleTimeout:       60 * time.Second,
-			MaxHeaderBytes:    64 << 10,
+		if cfg.webhookEnabled() {
+			ln, err := net.Listen("tcp", cfg.listenAddr())
+			if err != nil {
+				cleanup()
+				return fmt.Errorf("%s: listen %s: %w", adapterName, cfg.listenAddr(), err)
+			}
+			in.listener = ln
+			in.server = &http.Server{
+				Handler:           http.HandlerFunc(in.handleWebhook),
+				ReadHeaderTimeout: 10 * time.Second,
+				ReadTimeout:       15 * time.Second,
+				WriteTimeout:      15 * time.Second,
+				IdleTimeout:       60 * time.Second,
+				MaxHeaderBytes:    64 << 10,
+			}
 		}
 		created = append(created, in)
 	}
@@ -186,8 +191,15 @@ func (a *pluginAdapter) Start(payload []byte) error {
 		in.setOnline(true, in.cfg.BotOpenID, in.cfg.botID())
 		a.emitBotConnected(in.botID, in.cfg.botID())
 		in.ctxDone = make(chan struct{})
-		in.wg.Add(2)
-		go in.serve(a)
+		if in.cfg.webhookEnabled() {
+			in.wg.Add(1)
+			go in.serve(a)
+		}
+		if in.cfg.socketEnabled() {
+			in.wg.Add(1)
+			go in.wsLoop(a, in.ctxDone)
+		}
+		in.wg.Add(1)
 		go in.loginLoop(a, in.ctxDone)
 	}
 	return nil
@@ -211,6 +223,7 @@ func (a *pluginAdapter) Stop(reason string) []HostCall {
 		if in.ctxDone != nil {
 			close(in.ctxDone)
 		}
+		in.closeWS()
 		if in.server != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			_ = in.server.Shutdown(ctx)
@@ -310,15 +323,16 @@ func (a *pluginAdapter) API(payload []byte) (any, error) {
 	switch strings.ToLower(strings.TrimSpace(req.Action)) {
 	case "get_status":
 		return map[string]any{
-			"ok":        true,
-			"bot_id":    in.botID,
-			"name":      in.cfg.Name,
-			"protocol":  adapterName,
-			"online":    online,
-			"connected": online,
-			"address":   in.address(),
-			"path":      in.cfg.Path,
-			"domain":    in.cfg.domainURL(),
+			"ok":              true,
+			"bot_id":          in.botID,
+			"name":            in.cfg.Name,
+			"protocol":        adapterName,
+			"online":          online,
+			"connected":       online,
+			"address":         in.address(),
+			"path":            in.cfg.Path,
+			"domain":          in.cfg.domainURL(),
+			"connection_mode": in.cfg.connectionMode(),
 		}, nil
 	case "get_login_info", "get_bot_info":
 		return map[string]any{
@@ -327,6 +341,64 @@ func (a *pluginAdapter) API(payload []byte) (any, error) {
 			"nickname": nickname,
 			"app_id":   in.cfg.AppID,
 			"online":   online,
+		}, nil
+	case "download_resource", "download_message_resource":
+		messageID := firstNonEmpty(strVal(params, "message_id"), strVal(params, "messageId"))
+		fileKey := firstNonEmpty(strVal(params, "file_key"), strVal(params, "fileKey"))
+		rt := firstNonEmpty(strVal(params, "type"), strVal(params, "resource_type"))
+		if rt == "" {
+			rt = "file"
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		raw, mime, err := in.client.downloadMessageResource(ctx, messageID, fileKey, rt)
+		if err != nil {
+			return nil, err
+		}
+		result := map[string]any{
+			"ok":         true,
+			"message_id": messageID,
+			"file_key":   fileKey,
+			"size":       len(raw),
+			"mime":       mime,
+			"base64":     base64.StdEncoding.EncodeToString(raw),
+		}
+		if dir := in.cfg.DownloadDir; dir != "" {
+			save := true
+			if v, ok := params["save"].(bool); ok {
+				save = v
+			}
+			if save {
+				name := firstNonEmpty(strVal(params, "name"), sanitizeDownloadName(fileKey))
+				saved, err := saveDownloadedResource(dir, name, raw)
+				if err != nil {
+					return nil, err
+				}
+				result["saved_path"] = saved
+			}
+		}
+		return result, nil
+	case "get_user_info", "get_user":
+		userID := firstNonEmpty(strVal(params, "user_id"), strVal(params, "open_id"), strVal(params, "openId"), strVal(params, "id"))
+		force := false
+		if v, ok := params["force"].(bool); ok {
+			force = v
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		name, err := in.client.getUserName(ctx, userID, force)
+		if err != nil {
+			return map[string]any{
+				"user_id":  userID,
+				"nickname": fallbackLarkNickname(userID),
+				"resolved": false,
+				"error":    err.Error(),
+			}, nil
+		}
+		return map[string]any{
+			"user_id":  userID,
+			"nickname": name,
+			"resolved": true,
 		}, nil
 	case "delete_msg":
 		messageID := strings.TrimSpace(strVal(params, "message_id"))

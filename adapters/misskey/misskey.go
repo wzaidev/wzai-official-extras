@@ -27,20 +27,24 @@ type misskeyConn struct {
 	a          *pluginAdapter
 	httpClient *http.Client
 
-	mu          sync.Mutex
-	online      bool
-	botID       string
-	botUsername string
-	nickname    string
-	roomCache   map[string]bool
+	mu                sync.Mutex
+	online            bool
+	botID             string
+	botUsername       string
+	nickname          string
+	roomCache         map[string]bool
+	seenNotifications map[string]time.Time
+	lastNotification  string
+	hasStreamed       bool
 }
 
 func newPlatformConn(cfg InstanceConfig, a *pluginAdapter) platformConn {
 	return &misskeyConn{
-		cfg:        cfg,
-		a:          a,
-		httpClient: &http.Client{Timeout: 45 * time.Second},
-		roomCache:  map[string]bool{},
+		cfg:               cfg,
+		a:                 a,
+		httpClient:        &http.Client{Timeout: 45 * time.Second},
+		roomCache:         map[string]bool{},
+		seenNotifications: map[string]time.Time{},
 	}
 }
 
@@ -197,6 +201,16 @@ func (m *misskeyConn) run(ctx context.Context) error {
 		}
 	}
 
+	m.mu.Lock()
+	wasStreamed := m.hasStreamed
+	m.mu.Unlock()
+	if wasStreamed && boolOrDefault(m.cfg.ReplayMissed, true) {
+		m.replayMissedNotifications(ctx)
+	}
+	m.mu.Lock()
+	m.hasStreamed = true
+	m.mu.Unlock()
+
 	for {
 		_, data, err := conn.ReadMessage()
 		if err != nil {
@@ -251,9 +265,32 @@ func (m *misskeyConn) run(ctx context.Context) error {
 	}
 }
 
+func (m *misskeyConn) notificationSeen(key string) bool {
+	if key == "" {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now()
+	if t, ok := m.seenNotifications[key]; ok && now.Sub(t) < 30*time.Minute {
+		return true
+	}
+	if len(m.seenNotifications) > 4096 {
+		m.seenNotifications = map[string]time.Time{}
+	}
+	m.seenNotifications[key] = now
+	return false
+}
+
 func (m *misskeyConn) handleNotification(ctx context.Context, data map[string]any) {
 	if len(data) == 0 {
 		return
+	}
+	notifID := toStr(data["id"])
+	if notifID != "" {
+		m.mu.Lock()
+		m.lastNotification = notifID
+		m.mu.Unlock()
 	}
 	notifType := toStr(data["type"])
 	if notifType != "mention" && notifType != "reply" && notifType != "quote" {
@@ -266,11 +303,48 @@ func (m *misskeyConn) handleNotification(ctx context.Context, data map[string]an
 	if !m.isBotMentioned(note) {
 		return
 	}
+	noteID := toStr(note["id"])
+	key := notifID
+	if key == "" && noteID != "" {
+		key = "note:" + noteID
+	}
+	if m.notificationSeen(key) {
+		return
+	}
 	ev := m.convertNote(ctx, note)
 	if ev == nil {
 		return
 	}
 	m.a.emitEvent(ev)
+}
+
+// replayMissedNotifications fetches mention/reply/quote notifications newer
+// than the last streamed notification via REST i/notifications after a
+// streaming reconnect.
+func (m *misskeyConn) replayMissedNotifications(ctx context.Context) {
+	params := map[string]any{"limit": 100}
+	m.mu.Lock()
+	last := m.lastNotification
+	m.mu.Unlock()
+	if last != "" {
+		params["sinceId"] = last
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	raw, err := m.apiCall(callCtx, "i/notifications", params)
+	if err != nil {
+		m.a.emitLog(fmt.Sprintf("misskey[%s] replay missed notifications failed: %v", m.cfg.Name, err))
+		return
+	}
+	var items []map[string]any
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return
+	}
+	// Misskey returns newest first; replay oldest first so lastNotification
+	// converges to the newest ID.
+	for i := len(items) - 1; i >= 0; i-- {
+		m.handleNotification(ctx, items[i])
+	}
 }
 
 func (m *misskeyConn) isBotMentioned(note map[string]any) bool {
@@ -366,9 +440,13 @@ func misskeyFilesSegments(files []any) []Segment {
 		fileURL := firstNonEmpty(toStr(f["url"]), toStr(f["thumbnailUrl"]))
 		name := toStr(f["name"])
 		id := toStr(f["id"])
+		data := map[string]string{"url": fileURL, "name": name, "id": id, "mime": mime}
+		if b, ok := f["isSensitive"].(bool); ok && b {
+			data["sensitive"] = "true"
+		}
 		out = append(out, Segment{
 			Type:   "image",
-			Data:   map[string]string{"url": fileURL, "name": name, "id": id},
+			Data:   data,
 			Attach: &Attachment{ID: id, URL: fileURL, Name: name, Mime: mime},
 		})
 	}
@@ -395,6 +473,35 @@ func parseMisskeyTime(raw any) int64 {
 	return time.Now().Unix()
 }
 
+func formatMisskeyPoll(poll map[string]any) string {
+	if len(poll) == 0 {
+		return ""
+	}
+	var parts []string
+	if choices, ok := poll["choices"].([]any); ok {
+		for i, raw := range choices {
+			c := asMap(raw)
+			txt := toStr(c["text"])
+			if txt == "" {
+				continue
+			}
+			line := fmt.Sprintf("%d. %s", i+1, txt)
+			if votes, ok := c["votes"].(float64); ok && votes > 0 {
+				line += fmt.Sprintf(" (%d)", int(votes))
+			}
+			parts = append(parts, line)
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	prefix := "[poll]"
+	if b, ok := poll["multiple"].(bool); ok && b {
+		prefix += " (multiple)"
+	}
+	return prefix + " " + strings.Join(parts, " / ")
+}
+
 func (m *misskeyConn) convertNote(ctx context.Context, note map[string]any) *EventPayload {
 	botID, botUsername := m.selfState()
 	user := asMap(note["user"])
@@ -407,6 +514,7 @@ func (m *misskeyConn) convertNote(ctx context.Context, note map[string]any) *Eve
 	segs, text, isToMe := m.parseNoteText(rawText, botID, botUsername)
 	noteID := toStr(note["id"])
 	var quoteID string
+	var prefix []Segment
 	if reply := asMap(note["reply"]); len(reply) > 0 {
 		rid := toStr(reply["id"])
 		if rid != "" {
@@ -416,17 +524,63 @@ func (m *misskeyConn) convertNote(ctx context.Context, note map[string]any) *Eve
 				data["user_id"] = toStr(ru["id"])
 				data["name"] = firstNonEmpty(toStr(ru["name"]), toStr(ru["username"]))
 			}
-			segs = append([]Segment{{Type: "reply", Data: data}}, segs...)
+			prefix = append(prefix, Segment{Type: "reply", Data: data})
 			if ru := asMap(reply["user"]); toStr(ru["id"]) == botID {
 				isToMe = true
 			}
 		}
 	}
+	renote := asMap(note["renote"])
+	renoteID := firstNonEmpty(toStr(note["renoteId"]), toStr(renote["id"]))
+	if len(renote) > 0 || renoteID != "" {
+		data := map[string]string{"id": renoteID, "message_id": renoteID}
+		if txt := toStr(renote["text"]); txt != "" {
+			data["text"] = txt
+		}
+		if ru := asMap(renote["user"]); len(ru) > 0 {
+			data["user_id"] = toStr(ru["id"])
+			data["name"] = firstNonEmpty(toStr(ru["name"]), toStr(ru["username"]), toStr(ru["username"]))
+		}
+		if renoteID != "" {
+			prefix = append(prefix, Segment{Type: "quote", Data: data})
+			if quoteID == "" {
+				quoteID = renoteID
+			}
+		}
+	}
+	if len(prefix) > 0 {
+		segs = append(prefix, segs...)
+	}
 	if files, ok := note["files"].([]any); ok {
 		segs = append(segs, misskeyFilesSegments(files)...)
 	}
+	cw := toStr(note["cw"])
+	sensitive := cw != ""
+	if b, ok := note["isSensitive"].(bool); ok && b {
+		sensitive = true
+	}
+	if b, ok := note["sensitive"].(bool); ok && b {
+		sensitive = true
+	}
+	if files, ok := note["files"].([]any); ok {
+		for _, raw := range files {
+			if b, ok := asMap(raw)["isSensitive"].(bool); ok && b {
+				sensitive = true
+			}
+		}
+	}
+	if pollText := formatMisskeyPoll(asMap(note["poll"])); pollText != "" {
+		segs = append(segs, Segment{Type: "text", Data: map[string]string{"text": pollText, "poll": "true"}})
+		if text != "" {
+			text += "\n" + pollText
+		} else {
+			text = pollText
+		}
+	}
 	rawMessage := rawText
-	if rawMessage == "" && len(segs) > 0 {
+	if rawMessage == "" && renoteID != "" {
+		rawMessage = "[renote]"
+	} else if rawMessage == "" && len(segs) > 0 {
 		rawMessage = "[attachment]"
 	}
 	sender := SenderInfo{UserID: senderID, Nickname: nickname, Card: firstNonEmpty(toStr(user["name"]), toStr(user["username"]), senderID), Role: "member"}
@@ -449,6 +603,8 @@ func (m *misskeyConn) convertNote(ctx context.Context, note map[string]any) *Eve
 		Message:     &Message{Segments: segs, Raw: rawMessage},
 		IsToMe:      isToMe,
 		At:          messageAtList(segs),
+		CW:          cw,
+		Sensitive:   sensitive,
 	}
 }
 
@@ -513,9 +669,15 @@ func (m *misskeyConn) convertChatMessage(ctx context.Context, data map[string]an
 		segs = append(segs, misskeyFilesSegments([]any{fileObj})...)
 	}
 	var quoteID string
-	if replyID := toStr(data["replyId"]); replyID != "" {
+	replyObj := asMap(data["reply"])
+	replyID := firstNonEmpty(toStr(data["replyId"]), toStr(replyObj["id"]))
+	if replyID != "" {
 		quoteID = replyID
-		segs = append([]Segment{{Type: "reply", Data: map[string]string{"id": replyID, "message_id": replyID}}}, segs...)
+		replyData := map[string]string{"id": replyID, "message_id": replyID}
+		if txt := toStr(replyObj["text"]); txt != "" {
+			replyData["text"] = txt
+		}
+		segs = append([]Segment{{Type: "reply", Data: replyData}}, segs...)
 	}
 	rawMessage := rawText
 	if rawMessage == "" && len(segs) > 0 {
@@ -575,10 +737,17 @@ func (m *misskeyConn) send(ctx context.Context, target MessageTarget, msg *Messa
 	botIDVal, botUsername := m.selfState()
 	var textParts []string
 	var replyID string
+	var renoteID string
+	var cw string
 	var uploads []misskeyUpload
 	for _, seg := range msg.Segments {
 		switch seg.Type {
+		case "cw":
+			cw = firstNonEmpty(seg.Data["text"], seg.Data["cw"], seg.Data["content"])
 		case "text":
+			if cw == "" {
+				cw = seg.Data["cw"]
+			}
 			textParts = append(textParts, seg.Data["text"])
 		case "at":
 			t := seg.AtTarget()
@@ -601,9 +770,13 @@ func (m *misskeyConn) send(ctx context.Context, target MessageTarget, msg *Messa
 			if replyID == "" {
 				replyID = firstNonEmpty(seg.Data["id"], seg.Data["message_id"], seg.Data["seq"])
 			}
-		case "image":
+		case "renote", "quote":
+			if renoteID == "" {
+				renoteID = firstNonEmpty(seg.Data["renote_id"], seg.Data["id"], seg.Data["message_id"], seg.Data["seq"])
+			}
+		case "image", "file", "document", "video", "audio", "record":
 			if !boolOrDefault(m.cfg.EnableFileUpload, true) {
-				return nil, fmt.Errorf("%s: image segments not supported when misskey_enable_file_upload=false", adapterName)
+				return nil, fmt.Errorf("%s: %s segments not supported when misskey_enable_file_upload=false", adapterName, seg.Type)
 			}
 			up, err := m.loadImage(ctx, seg)
 			if err != nil {
@@ -615,7 +788,10 @@ func (m *misskeyConn) send(ctx context.Context, target MessageTarget, msg *Messa
 		}
 	}
 	text := strings.Join(textParts, "")
-	if text == "" && len(uploads) == 0 {
+	if cw == "" {
+		cw = m.cfg.DefaultCW
+	}
+	if text == "" && len(uploads) == 0 && renoteID == "" && cw == "" {
 		return nil, errors.New("misskey: no sendable segments")
 	}
 	if m.cfg.MaxMessageLength > 0 && len([]rune(text)) > m.cfg.MaxMessageLength {
@@ -634,7 +810,13 @@ func (m *misskeyConn) send(ctx context.Context, target MessageTarget, msg *Messa
 		if userID == "" {
 			return nil, errors.New("misskey: target user_id is required")
 		}
+		if boolOrDefault(m.cfg.EnableTyping, false) {
+			m.sendTyping(ctx, map[string]any{"userId": userID})
+		}
 		payload := map[string]any{"toUserId": userID, "text": text}
+		if replyID != "" {
+			payload["replyId"] = replyID
+		}
 		if len(fileIDs) > 0 {
 			payload["fileId"] = fileIDs[0] // chat messages accept a single fileId
 		}
@@ -650,13 +832,23 @@ func (m *misskeyConn) send(ctx context.Context, target MessageTarget, msg *Messa
 	}
 	kind := ""
 	id := groupID
-	if strings.HasPrefix(groupID, "room:") {
+	renoteTarget := ""
+	switch {
+	case strings.HasPrefix(groupID, "room:"):
 		kind = "room"
 		id = strings.TrimPrefix(groupID, "room:")
-	} else if strings.HasPrefix(groupID, "note:") {
+	case strings.HasPrefix(groupID, "note:"):
 		kind = "note"
 		id = strings.TrimPrefix(groupID, "note:")
-	} else {
+	case strings.HasPrefix(groupID, "renote:"):
+		kind = "note"
+		id = ""
+		renoteTarget = strings.TrimPrefix(groupID, "renote:")
+	case strings.HasPrefix(groupID, "quote:"):
+		kind = "note"
+		id = ""
+		renoteTarget = strings.TrimPrefix(groupID, "quote:")
+	default:
 		m.mu.Lock()
 		knownRoom := m.roomCache[groupID]
 		m.mu.Unlock()
@@ -667,7 +859,13 @@ func (m *misskeyConn) send(ctx context.Context, target MessageTarget, msg *Messa
 		}
 	}
 	if kind == "room" {
+		if boolOrDefault(m.cfg.EnableTyping, false) {
+			m.sendTyping(ctx, map[string]any{"roomId": id})
+		}
 		payload := map[string]any{"toRoomId": id, "text": text}
+		if replyID != "" {
+			payload["replyId"] = replyID
+		}
 		if len(fileIDs) > 0 {
 			payload["fileIds"] = fileIDs
 		}
@@ -682,10 +880,16 @@ func (m *misskeyConn) send(ctx context.Context, target MessageTarget, msg *Messa
 		"visibility": m.cfg.DefaultVisibility,
 		"localOnly":  boolOrDefault(m.cfg.LocalOnly, false),
 	}
+	if cw != "" {
+		payload["cw"] = cw
+	}
 	if id != "" {
 		payload["replyId"] = id
 	} else if replyID != "" {
 		payload["replyId"] = replyID
+	}
+	if finalRenote := firstNonEmpty(renoteID, renoteTarget); finalRenote != "" {
+		payload["renoteId"] = finalRenote
 	}
 	if len(fileIDs) > 0 {
 		payload["fileIds"] = fileIDs
@@ -695,6 +899,12 @@ func (m *misskeyConn) send(ctx context.Context, target MessageTarget, msg *Messa
 		return nil, fmt.Errorf("misskey: create note failed: %w", err)
 	}
 	return &SentMessage{MessageID: misskeyResponseID(raw)}, nil
+}
+
+func (m *misskeyConn) sendTyping(ctx context.Context, payload map[string]any) {
+	callCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	_, _ = m.apiCall(callCtx, "chat/typing", payload)
 }
 
 func misskeyResponseID(raw json.RawMessage) string {
@@ -717,6 +927,11 @@ func misskeyResponseID(raw json.RawMessage) string {
 }
 
 func (m *misskeyConn) loadImage(ctx context.Context, seg Segment) (misskeyUpload, error) {
+	isImage := seg.Type == "image" || seg.Type == "sticker"
+	defaultName := "file"
+	if isImage {
+		defaultName = "image.png"
+	}
 	name := firstNonEmpty(seg.Data["name"], seg.Data["file"])
 	mime := firstNonEmpty(seg.Data["mime"], seg.Data["content_type"])
 	if seg.Attach != nil {
@@ -724,7 +939,7 @@ func (m *misskeyConn) loadImage(ctx context.Context, seg Segment) (misskeyUpload
 		mime = firstNonEmpty(mime, seg.Attach.Mime)
 		if len(seg.Attach.Data) > 0 {
 			if name == "" {
-				name = "image.png"
+				name = defaultName
 			}
 			if mime == "" {
 				mime = http.DetectContentType(seg.Attach.Data)
@@ -737,10 +952,10 @@ func (m *misskeyConn) loadImage(ctx context.Context, seg Segment) (misskeyUpload
 		ref = firstNonEmpty(ref, seg.Attach.URL, seg.Attach.File)
 	}
 	if ref == "" {
-		return misskeyUpload{}, errors.New("misskey: image segment has no url or bytes")
+		return misskeyUpload{}, fmt.Errorf("misskey: %s segment has no url or bytes", seg.Type)
 	}
 	if !strings.HasPrefix(strings.ToLower(ref), "http://") && !strings.HasPrefix(strings.ToLower(ref), "https://") {
-		return misskeyUpload{}, errors.New("misskey: image file paths are not supported, use URL or bytes")
+		return misskeyUpload{}, fmt.Errorf("misskey: %s file paths are not supported, use URL or bytes", seg.Type)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ref, nil)
 	if err != nil {
@@ -762,7 +977,7 @@ func (m *misskeyConn) loadImage(ctx context.Context, seg Segment) (misskeyUpload
 		return misskeyUpload{}, errors.New("misskey: fetched empty image")
 	}
 	if name == "" {
-		name = "image.png"
+		name = defaultName
 	}
 	if mime == "" {
 		mime = firstNonEmpty(strings.Split(resp.Header.Get("Content-Type"), ";")[0], http.DetectContentType(data))

@@ -40,24 +40,37 @@ type Message struct {
 
 // EventPayload is carried in adapter.emit action "event".
 type EventPayload struct {
-	Kind        string     `json:"kind,omitempty"`
-	Type        string     `json:"type,omitempty"`
-	Adapter     string     `json:"adapter,omitempty"`
-	BotID       string     `json:"bot_id,omitempty"`
-	Time        int64      `json:"time,omitempty"`
-	MessageType string     `json:"message_type,omitempty"`
-	SubType     string     `json:"sub_type,omitempty"`
-	UserID      string     `json:"user_id,omitempty"`
-	GroupID     string     `json:"group_id,omitempty"`
-	GroupName   string     `json:"group_name,omitempty"`
-	MessageID   string     `json:"message_id,omitempty"`
-	RawMessage  string     `json:"raw_message,omitempty"`
-	Text        string     `json:"text,omitempty"`
-	QuoteID     string     `json:"quote_id,omitempty"`
-	Sender      SenderInfo `json:"sender"`
-	Message     *Message   `json:"message,omitempty"`
-	IsToMe      bool       `json:"is_to_me,omitempty"`
-	At          []string   `json:"at,omitempty"`
+	Kind        string           `json:"kind,omitempty"`
+	Type        string           `json:"type,omitempty"`
+	Adapter     string           `json:"adapter,omitempty"`
+	BotID       string           `json:"bot_id,omitempty"`
+	Time        int64            `json:"time,omitempty"`
+	MessageType string           `json:"message_type,omitempty"`
+	SubType     string           `json:"sub_type,omitempty"`
+	UserID      string           `json:"user_id,omitempty"`
+	GroupID     string           `json:"group_id,omitempty"`
+	GroupName   string           `json:"group_name,omitempty"`
+	MessageID   string           `json:"message_id,omitempty"`
+	RawMessage  string           `json:"raw_message,omitempty"`
+	Text        string           `json:"text,omitempty"`
+	QuoteID     string           `json:"quote_id,omitempty"`
+	Sender      SenderInfo       `json:"sender"`
+	Message     *Message         `json:"message,omitempty"`
+	IsToMe      bool             `json:"is_to_me,omitempty"`
+	At          []string         `json:"at,omitempty"`
+	EventID     string           `json:"event_id,omitempty"`
+	EventData   map[string]any   `json:"event_data,omitempty"`
+	Interaction *InteractionInfo `json:"interaction,omitempty"`
+}
+
+// InteractionInfo carries DingTalk card callback metadata.
+type InteractionInfo struct {
+	CardInstanceID  string         `json:"card_instance_id,omitempty"`
+	OutTrackID      string         `json:"out_track_id,omitempty"`
+	ActionID        string         `json:"action_id,omitempty"`
+	ActionIDs       []string       `json:"action_ids,omitempty"`
+	CardData        map[string]any `json:"card_data,omitempty"`
+	CardPrivateData map[string]any `json:"card_private_data,omitempty"`
 }
 
 // OutgoingMessage is the parsed host adapter.send message body.
@@ -534,4 +547,240 @@ func buildDingtalkText(segments []Segment) (text string, images []string) {
 		}
 	}
 	return strings.TrimSpace(b.String()), images
+}
+
+func dingtalkMapID(m map[string]any) string {
+	return firstNonEmpty(mapString(m, "openConversationId"), mapString(m, "conversationId"), mapString(m, "chatId"))
+}
+
+func dingtalkNestedString(m map[string]any, keys ...string) string {
+	for _, key := range keys {
+		if v := mapString(m, key); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func dingtalkMapFromAny(v any) map[string]any {
+	switch x := v.(type) {
+	case map[string]any:
+		return x
+	case string:
+		var out map[string]any
+		if json.Unmarshal([]byte(x), &out) == nil {
+			return out
+		}
+	}
+	return nil
+}
+
+func dingtalkStringList(v any) []string {
+	var out []string
+	switch x := v.(type) {
+	case []any:
+		for _, item := range x {
+			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+				out = append(out, strings.TrimSpace(s))
+			}
+		}
+	case string:
+		if strings.TrimSpace(x) != "" {
+			out = append(out, strings.TrimSpace(x))
+		}
+	case []string:
+		out = append(out, x...)
+	}
+	return out
+}
+
+// convertDingtalkCardEvent converts a DingTalk card callback payload into an
+// interaction event.
+func convertDingtalkCardEvent(raw []byte, botID string, now int64) (*EventPayload, string, bool) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return nil, "", false
+	}
+	var data map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &data); err != nil {
+		if strings.HasPrefix(trimmed, "\"") {
+			// Double-encoded JSON string.
+			var s string
+			if json.Unmarshal([]byte(trimmed), &s) == nil {
+				if err := json.Unmarshal([]byte(s), &data); err != nil {
+					return nil, "", false
+				}
+				trimmed = s
+			} else {
+				return nil, "", false
+			}
+		} else {
+			return nil, "", false
+		}
+	}
+	if data == nil {
+		return nil, "", false
+	}
+	cardID := dingtalkNestedString(data, "cardInstanceId", "outTrackId", "cardId", "instanceId")
+	userID := dingtalkNestedString(data, "userId", "staffId", "senderStaffId", "operatorId")
+	staffID := dingtalkNestedString(data, "staffId", "senderStaffId")
+	if op := dingtalkMapFromAny(data["operator"]); op != nil {
+		userID = firstNonEmpty(userID, dingtalkNestedString(op, "userId", "staffId", "openId"))
+	}
+	conversationID := firstNonEmpty(dingtalkNestedString(data, "openConversationId", "conversationId", "chatId"), dingtalkMapID(data))
+	if conversationID == "" {
+		if ctx := dingtalkMapFromAny(data["context"]); ctx != nil {
+			conversationID = firstNonEmpty(dingtalkNestedString(ctx, "openConversationId", "conversationId"), dingtalkMapID(ctx))
+			userID = firstNonEmpty(userID, dingtalkNestedString(ctx, "userId", "staffId"))
+		}
+	}
+	actionIDs := dingtalkStringList(data["actionIds"])
+	if len(actionIDs) == 0 {
+		if id := dingtalkNestedString(data, "actionId", "buttonId", "action"); id != "" {
+			actionIDs = append(actionIDs, id)
+		}
+	}
+	if len(actionIDs) == 0 {
+		if action := dingtalkMapFromAny(data["action"]); action != nil {
+			if id := dingtalkNestedString(action, "actionId", "id", "value", "name"); id != "" {
+				actionIDs = append(actionIDs, id)
+			}
+		}
+	}
+	if userID == "" && cardID == "" && conversationID == "" && len(actionIDs) == 0 {
+		return nil, "", false
+	}
+	var cardData map[string]any
+	for _, key := range []string{"cardData", "cardPrivateData", "content", "data", "params", "cardDataModel"} {
+		if m := dingtalkMapFromAny(data[key]); m != nil {
+			cardData = m
+			break
+		}
+	}
+	text := strings.Join(actionIDs, ",")
+	if text == "" {
+		for _, key := range []string{"content", "text", "title", "buttonText"} {
+			if s := mapString(data, key); strings.TrimSpace(s) != "" {
+				text = strings.TrimSpace(s)
+				break
+			}
+		}
+	}
+	if text == "" && cardData != nil {
+		if b, err := json.Marshal(cardData); err == nil {
+			text = string(b)
+		}
+	}
+	messageType := "private"
+	groupIDValue := ""
+	if conversationID != "" {
+		messageType = "group"
+		groupIDValue = conversationID
+	}
+	if userID == "" {
+		userID = staffID
+	}
+	ts := now
+	if ts <= 0 {
+		ts = time.Now().Unix()
+	}
+	segments := []Segment{{Type: "text", Data: map[string]string{"text": text}}}
+	if len(actionIDs) > 0 {
+		segments = append(segments, Segment{Type: "button", Data: map[string]string{
+			"id":   actionIDs[0],
+			"data": text,
+		}})
+	}
+	ev := &EventPayload{
+		Kind:        "interaction",
+		Type:        "interaction.card",
+		SubType:     firstNonEmpty(actionIDs...),
+		Adapter:     adapterName,
+		BotID:       botID,
+		Time:        ts,
+		MessageType: messageType,
+		UserID:      userID,
+		GroupID:     groupIDValue,
+		MessageID:   firstNonEmpty(dingtalkNestedString(data, "messageId", "msgId"), cardID),
+		EventID:     cardID,
+		RawMessage:  trimmed,
+		Text:        text,
+		Sender:      SenderInfo{UserID: userID, Nickname: dingtalkNestedString(data, "userName", "nick", "senderNick")},
+		Message:     &Message{Segments: segments, Raw: trimmed},
+		IsToMe:      true,
+		EventData:   data,
+		Interaction: &InteractionInfo{
+			CardInstanceID:  cardID,
+			OutTrackID:      dingtalkNestedString(data, "outTrackId"),
+			ActionID:        firstNonEmpty(actionIDs...),
+			ActionIDs:       actionIDs,
+			CardData:        cardData,
+			CardPrivateData: dingtalkMapFromAny(data["cardPrivateData"]),
+		},
+	}
+	return ev, firstNonEmpty(staffID, userID), true
+}
+
+// convertDingtalkEvent converts generic DingTalk Stream EVENT topic data into
+// a host event.
+func convertDingtalkEvent(topic string, raw []byte, botID, headerEventID string, now int64) *EventPayload {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	data := map[string]any{}
+	if err := json.Unmarshal([]byte(trimmed), &data); err != nil {
+		return nil
+	}
+	if len(data) == 0 {
+		return nil
+	}
+	eventID := firstNonEmpty(headerEventID, dingtalkNestedString(data, "eventId", "event_id", "msgId", "msg_id", "id"))
+	userID := dingtalkNestedString(data, "userId", "staffId", "senderStaffId", "operatorId", "senderId")
+	if op := dingtalkMapFromAny(data["operator"]); op != nil {
+		userID = firstNonEmpty(userID, dingtalkNestedString(op, "userId", "staffId", "openId"))
+	}
+	groupID := dingtalkNestedString(data, "openConversationId", "conversationId", "chatId", "corpId")
+	if data["conversation"] != nil {
+		if conv := dingtalkMapFromAny(data["conversation"]); conv != nil {
+			groupID = firstNonEmpty(groupID, dingtalkMapID(conv))
+		}
+	}
+	text := ""
+	for _, key := range []string{"content", "text", "title", "summary", "msgType", "eventType"} {
+		if v := mapString(data, key); strings.TrimSpace(v) != "" {
+			text = strings.TrimSpace(v)
+			break
+		}
+	}
+	if text == "" {
+		text = trimmed
+		if len(text) > 1024 {
+			text = text[:1024]
+		}
+	}
+	typeSuffix := strings.Trim(strings.ReplaceAll(strings.TrimSpace(topic), "/", "."), ".")
+	if typeSuffix == "" {
+		typeSuffix = "event"
+	}
+	if now <= 0 {
+		now = time.Now().Unix()
+	}
+	ev := &EventPayload{
+		Kind:       "event",
+		Type:       "event." + typeSuffix,
+		SubType:    topic,
+		Adapter:    adapterName,
+		BotID:      botID,
+		Time:       now,
+		UserID:     userID,
+		GroupID:    groupID,
+		MessageID:  eventID,
+		EventID:    eventID,
+		RawMessage: trimmed,
+		Text:       text,
+		Sender:     SenderInfo{UserID: userID, Nickname: dingtalkNestedString(data, "userName", "senderNick", "nick")},
+		EventData:  data,
+	}
+	return ev
 }

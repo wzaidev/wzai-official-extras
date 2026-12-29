@@ -77,16 +77,31 @@ func (i *IntVal) UnmarshalJSON(b []byte) error {
 }
 
 type InstanceConfig struct {
-	Name           Str    `json:"name"`
-	AppID          Str    `json:"app_id"`
-	AppSecret      Str    `json:"app_secret"`
-	Token          Str    `json:"token"`
-	EncodingAESKey Str    `json:"encoding_aes_key"`
-	Port           IntVal `json:"port"`
-	CallbackHost   Str    `json:"callback_host"`
-	WebhookPath    Str    `json:"webhook_path"`
-	APIBaseURL     Str    `json:"api_base_url"`
-	ActiveSendMode bool   `json:"active_send_mode"`
+	Name                Str    `json:"name"`
+	AppID               Str    `json:"app_id"`
+	AppSecret           Str    `json:"app_secret"`
+	Token               Str    `json:"token"`
+	EncodingAESKey      Str    `json:"encoding_aes_key"`
+	Port                IntVal `json:"port"`
+	CallbackHost        Str    `json:"callback_host"`
+	WebhookPath         Str    `json:"webhook_path"`
+	APIBaseURL          Str    `json:"api_base_url"`
+	ActiveSendMode      bool   `json:"active_send_mode"`
+	PassiveReplyText    Str    `json:"passive_reply_text"`
+	PassiveReplyType    Str    `json:"passive_reply_type"`
+	PassiveReplyMediaID Str    `json:"passive_reply_media_id"`
+	PassiveReplyTitle   Str    `json:"passive_reply_title"`
+	PassiveReplyDesc    Str    `json:"passive_reply_description"`
+	PassiveReplyPicURL  Str    `json:"passive_reply_pic_url"`
+	PassiveReplyURL     Str    `json:"passive_reply_url"`
+	PassiveReplyEncrypt *bool  `json:"passive_reply_encrypt"`
+}
+
+func (c InstanceConfig) passiveReplyEncrypt() bool {
+	if c.PassiveReplyEncrypt == nil {
+		return true
+	}
+	return *c.PassiveReplyEncrypt
 }
 
 func (c InstanceConfig) callbackHost() string {
@@ -240,6 +255,27 @@ func validateInstance(c *InstanceConfig, index int, seen map[string]int) error {
 	c.CallbackHost = Str(c.callbackHost())
 	c.WebhookPath = Str(c.webhookPath())
 	c.APIBaseURL = Str(normalizeAPIBase(c.APIBaseURL.String()))
+	c.PassiveReplyText = Str(strings.TrimSpace(c.PassiveReplyText.String()))
+	c.PassiveReplyType = Str(strings.ToLower(strings.TrimSpace(c.PassiveReplyType.String())))
+	if c.PassiveReplyType == "" {
+		if c.PassiveReplyText != "" {
+			c.PassiveReplyType = "text"
+		}
+	}
+	switch c.PassiveReplyType.String() {
+	case "", "text", "image", "news":
+	default:
+		return fmt.Errorf("%s.passive_reply_type must be text, image, or news", prefix)
+	}
+	if c.PassiveReplyType == "text" && c.PassiveReplyText == "" {
+		return fmt.Errorf("%s.passive_reply_text is required for passive_reply_type text", prefix)
+	}
+	if c.PassiveReplyType == "image" && strings.TrimSpace(c.PassiveReplyMediaID.String()) == "" {
+		return fmt.Errorf("%s.passive_reply_media_id is required for passive_reply_type image", prefix)
+	}
+	if c.PassiveReplyType == "news" && (strings.TrimSpace(c.PassiveReplyTitle.String()) == "" || strings.TrimSpace(c.PassiveReplyURL.String()) == "") {
+		return fmt.Errorf("%s.passive_reply_title and passive_reply_url are required for passive_reply_type news", prefix)
+	}
 	if c.Name == "" {
 		return fmt.Errorf("%s.name is required", prefix)
 	}
@@ -353,6 +389,19 @@ func adapterSchema() AdapterSchema {
 			{Key: "api_base_url", Label: "API base URL", Type: "text", Default: defaultAPIBaseURL},
 			{Key: "active_send_mode", Label: "Active send mode", Type: "switch", Default: true,
 				Description: "Accepted for compatibility; outbound always uses the customer-service API."},
+			{Key: "passive_reply_type", Label: "Passive reply type (optional)", Type: "select",
+				Options:     []string{"", "text", "image", "news"},
+				Description: "When set, callbacks synchronously return a passive reply XML within 5s."},
+			{Key: "passive_reply_text", Label: "Passive reply text", Type: "textarea",
+				Description: "Text content for passive_reply_type=text."},
+			{Key: "passive_reply_media_id", Label: "Passive image media_id", Type: "text",
+				Description: "Temporary media_id for passive_reply_type=image."},
+			{Key: "passive_reply_title", Label: "Passive news title", Type: "text"},
+			{Key: "passive_reply_description", Label: "Passive news description", Type: "text"},
+			{Key: "passive_reply_pic_url", Label: "Passive news pic URL", Type: "text"},
+			{Key: "passive_reply_url", Label: "Passive news URL", Type: "text"},
+			{Key: "passive_reply_encrypt", Label: "Encrypt passive reply", Type: "switch", Default: true,
+				Description: "Wrap passive replies in the encrypted envelope (default, required for encrypted callbacks)."},
 		},
 	}
 }

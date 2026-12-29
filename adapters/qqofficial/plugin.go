@@ -91,6 +91,7 @@ type gatewayPayload struct {
 	Op int             `json:"op"`
 	S  int64           `json:"s"`
 	T  string          `json:"t"`
+	ID string          `json:"id"`
 	D  json.RawMessage `json:"d"`
 }
 
@@ -279,6 +280,10 @@ func (a *pluginAdapter) API(payload []byte) (any, error) {
 		return nil, err
 	}
 	online, nickname, selfID := in.status()
+	params := map[string]any{}
+	if len(req.Params) > 0 && strings.TrimSpace(string(req.Params)) != "null" {
+		_ = json.Unmarshal(req.Params, &params)
+	}
 	switch strings.ToLower(strings.TrimSpace(req.Action)) {
 	case "get_status":
 		return map[string]any{
@@ -298,6 +303,48 @@ func (a *pluginAdapter) API(payload []byte) (any, error) {
 			"app_id":   in.cfg.AppID,
 			"online":   online,
 		}, nil
+	case "get_user_info", "get_user_profile":
+		userID := firstNonEmpty(strParam(params, "user_id"), strParam(params, "openid"), strParam(params, "open_id"), strParam(params, "id"))
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		profile, err := in.client.getUserProfile(ctx, userID, boolParam(params, "force"))
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"user_id":  firstNonEmpty(profile.ID, userID),
+			"nickname": profile.Nickname,
+			"role":     profile.Role,
+			"avatar":   profile.Avatar,
+		}, nil
+	case "download_attachment", "download_media":
+		rawURL := firstNonEmpty(strParam(params, "url"), strParam(params, "file_url"))
+		if rawURL == "" {
+			return nil, errors.New("qqofficial: download_attachment requires params.url")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		raw, mime, err := in.client.downloadURLBytes(ctx, rawURL, in.cfg.mediaMaxBytes())
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"url":    rawURL,
+			"size":   len(raw),
+			"mime":   firstNonEmpty(mime, strParam(params, "mime")),
+			"name":   mediaNameFromURL(rawURL),
+			"base64": encodeBase64(raw),
+		}, nil
+	case "respond_interaction", "interaction_response":
+		interactionID := firstNonEmpty(strParam(params, "interaction_id"), strParam(params, "id"))
+		data, _ := params["data"].(map[string]any)
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		res, err := in.client.respondInteraction(ctx, interactionID, data)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "interaction_id": interactionID, "response": res}, nil
 	case "delete_msg":
 		return nil, errors.New("qqofficial: delete_msg is not supported by the QQ official API")
 	default:
@@ -460,13 +507,30 @@ func (in *qqInstance) connectOnce(a *pluginAdapter, ctx context.Context) (bool, 
 			if !online {
 				continue
 			}
+			if strings.EqualFold(p.T, "INTERACTION_CREATE") {
+				ev, scene, ok := convertQQInteraction(p.D, selfID, in.botID, time.Now().Unix())
+				if ok && ev != nil {
+					if ev.EventID == "" {
+						ev.EventID = p.ID
+					}
+					if scene != "" && ev.GroupID != "" {
+						in.client.setScene(ev.GroupID, scene)
+					}
+					a.emitEvent(*ev)
+				}
+				continue
+			}
 			ev, scene, ok := convertQQEvent(p.T, p.D, selfID, in.botID, time.Now().Unix())
 			if !ok || ev == nil {
 				continue
 			}
+			if ev.EventID == "" {
+				ev.EventID = p.ID
+			}
 			if scene != "" && ev.GroupID != "" {
 				in.client.setScene(ev.GroupID, scene)
 			}
+			in.enrichQQEvent(ctx, ev)
 			a.emitEvent(*ev)
 		case 1: // Server heartbeat request
 			seqMu.Lock()

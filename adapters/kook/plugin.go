@@ -170,9 +170,19 @@ func (a *pluginAdapter) Send(payload []byte) (*SentMessage, error) {
 	if err := json.Unmarshal(payload, &req); err != nil {
 		return nil, fmt.Errorf("kook: bad send payload: %w", err)
 	}
-	msg, err := parseOutgoingMessage(req.Message)
-	if err != nil {
-		return nil, fmt.Errorf("kook: %w", err)
+	cardJSON, hasCard, cardErr := extractKookCard(req.Message, nil)
+	var msg *Message
+	if hasCard {
+		if cardErr != nil {
+			return nil, cardErr
+		}
+		msg = &Message{}
+	} else {
+		var err error
+		msg, err = parseOutgoingMessage(req.Message)
+		if err != nil {
+			return nil, fmt.Errorf("kook: %w", err)
+		}
 	}
 	c, err := a.clientForBot(req.BotID)
 	if err != nil {
@@ -188,6 +198,7 @@ func (a *pluginAdapter) Send(payload []byte) (*SentMessage, error) {
 		}
 	}
 	var targetID string
+	chatCode := strings.TrimSpace(target.ChatCode)
 	var endpoint string
 	switch targetType {
 	case "group":
@@ -199,20 +210,36 @@ func (a *pluginAdapter) Send(payload []byte) (*SentMessage, error) {
 	default:
 		return nil, fmt.Errorf("kook: unsupported target type %q", target.Type)
 	}
-	if targetID == "" {
+	if targetID == "" && !(targetType == "private" && chatCode != "") {
 		return nil, fmt.Errorf("kook: target %s id is required", targetType)
 	}
-	content, quoteID, err := buildKookContent(msg)
+	if !hasCard {
+		cardJSON, hasCard, err = extractKookCard(req.Message, msg)
+		if err != nil {
+			return nil, err
+		}
+	}
+	content, quoteID, err := buildKookOutboundContent(c, msg)
 	if err != nil {
 		return nil, err
 	}
-	if content == "" && quoteID == "" {
+	if !hasCard && content == "" && quoteID == "" {
 		return nil, errors.New("kook: message content is empty")
 	}
 	body := map[string]any{
-		"target_id": targetID,
-		"content":   content,
-		"type":      9, // KMarkdown
+		"type": 9, // KMarkdown
+	}
+	if targetID != "" {
+		body["target_id"] = targetID
+	}
+	if targetType == "private" && chatCode != "" {
+		body["chat_code"] = chatCode
+	}
+	if hasCard {
+		body["content"] = cardJSON
+		body["type"] = 10 // Card
+	} else {
+		body["content"] = content
 	}
 	if quoteID != "" {
 		body["quote"] = quoteID
@@ -356,6 +383,15 @@ func (a *pluginAdapter) API(payload []byte) (any, error) {
 			return nil, fmt.Errorf("kook: delete_msg failed code=%d message=%s", out.Code, out.Message)
 		}
 		return map[string]any{"ok": true}, nil
+	case "get_guild_roles":
+		guildID := strings.TrimSpace(toStr(params["guild_id"]))
+		roles, cached, err := c.guildRoles(guildID)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"guild_id": guildID, "roles": roles, "cached": cached}, nil
+	case "get_guild_member":
+		return c.guildMember(toStr(params["guild_id"]), toStr(params["user_id"]))
 	default:
 		return nil, fmt.Errorf("kook: unsupported api action %q", req.Action)
 	}

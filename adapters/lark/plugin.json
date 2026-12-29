@@ -2,12 +2,24 @@
   "id": "lark",
   "name": "Feishu / Lark Bot (Webhook)",
   "description": "Feishu/Lark bot adapter using webhook event callbacks (verification token, AES-256-CBC encrypt_key decryption and request signature check) and the open platform REST API, ported from AstrBot lark.",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "kind": "adapter",
   "license": "AGPL-3.0-or-later",
   "author": "wzaidev",
-  "permissions": ["adapter", "events", "send_message", "log", "network"],
-  "tags": ["lark", "feishu", "webhook", "adapter", "astrbot-port"],
+  "permissions": [
+    "adapter",
+    "events",
+    "send_message",
+    "log",
+    "network"
+  ],
+  "tags": [
+    "lark",
+    "feishu",
+    "webhook",
+    "adapter",
+    "astrbot-port"
+  ],
   "homepage": "https://github.com/wzaidev/wzai-official-extras/tree/main/adapters/lark",
   "build": {
     "package": ".",
@@ -16,22 +28,126 @@
   "schema": {
     "adapter_fields": [],
     "instance_fields": [
-      {"key": "name", "label": "Instance name", "type": "text", "required": true, "placeholder": "lark-main", "description": "Unique instance name."},
-      {"key": "app_id", "label": "App ID", "type": "text", "required": true, "description": "Feishu/Lark open platform App ID."},
-      {"key": "app_secret", "label": "App Secret", "type": "secret", "required": true, "description": "Feishu/Lark open platform App Secret."},
-      {"key": "verification_token", "label": "Verification Token", "type": "secret", "description": "Event subscription Verification Token; verified when configured (AstrBot: lark_verification_token)."},
-      {"key": "encrypt_key", "label": "Encrypt Key", "type": "secret", "description": "Event subscription Encrypt Key; enables AES-256-CBC decryption and signature verification (AstrBot: lark_encrypt_key)."},
-      {"key": "domain", "label": "Open platform domain", "type": "text", "default": "https://open.feishu.cn", "description": "Use https://open.feishu.cn (Feishu) or https://open.larksuite.com (Lark)."},
-      {"key": "host", "label": "Listen host", "type": "text", "default": "0.0.0.0"},
-      {"key": "port", "label": "Listen port", "type": "number", "default": 8080},
-      {"key": "path", "label": "Callback path", "type": "text", "default": "/lark/webhook"},
-      {"key": "bot_open_id", "label": "Bot open_id", "type": "text", "description": "Optional; auto-detected via /open-apis/bot/v3/info after startup."}
+      {
+        "key": "name",
+        "label": "Instance name",
+        "type": "text",
+        "required": true,
+        "placeholder": "lark-main",
+        "description": "Unique instance name."
+      },
+      {
+        "key": "app_id",
+        "label": "App ID",
+        "type": "text",
+        "required": true,
+        "description": "Feishu/Lark open platform App ID."
+      },
+      {
+        "key": "app_secret",
+        "label": "App Secret",
+        "type": "secret",
+        "required": true,
+        "description": "Feishu/Lark open platform App Secret."
+      },
+      {
+        "key": "verification_token",
+        "label": "Verification Token",
+        "type": "secret",
+        "description": "Event subscription Verification Token; verified when configured (AstrBot: lark_verification_token)."
+      },
+      {
+        "key": "encrypt_key",
+        "label": "Encrypt Key",
+        "type": "secret",
+        "description": "Event subscription Encrypt Key; enables AES-256-CBC decryption and signature verification (AstrBot: lark_encrypt_key)."
+      },
+      {
+        "key": "domain",
+        "label": "Open platform domain",
+        "type": "text",
+        "default": "https://open.feishu.cn",
+        "description": "Use https://open.feishu.cn (Feishu) or https://open.larksuite.com (Lark)."
+      },
+      {
+        "key": "host",
+        "label": "Listen host",
+        "type": "text",
+        "default": "0.0.0.0"
+      },
+      {
+        "key": "port",
+        "label": "Listen port",
+        "type": "number",
+        "default": 8080
+      },
+      {
+        "key": "path",
+        "label": "Callback path",
+        "type": "text",
+        "default": "/lark/webhook"
+      },
+      {
+        "key": "bot_open_id",
+        "label": "Bot open_id",
+        "type": "text",
+        "description": "Optional; auto-detected via /open-apis/bot/v3/info after startup."
+      },
+      {
+        "key": "connection_mode",
+        "label": "Connection mode",
+        "type": "select",
+        "default": "webhook",
+        "options": [
+          "webhook",
+          "socket",
+          "both"
+        ],
+        "description": "webhook, long-connection WebSocket (socket), or both."
+      },
+      {
+        "key": "download_dir",
+        "label": "Media download directory",
+        "type": "text",
+        "description": "Optional directory used to save inbound message resources."
+      },
+      {
+        "key": "auto_download_media",
+        "label": "Auto download inbound media",
+        "type": "switch",
+        "default": false,
+        "description": "Download inbound image/file/audio/video resources; saves to download_dir when configured."
+      },
+      {
+        "key": "enrich_user_names",
+        "label": "Enrich user names",
+        "type": "switch",
+        "default": false,
+        "description": "Look up sender nicknames via contact API (cached; falls back to open_id on failure)."
+      },
+      {
+        "key": "user_cache_seconds",
+        "label": "User cache TTL (s)",
+        "type": "number",
+        "default": 600
+      },
+      {
+        "key": "max_download_bytes",
+        "label": "Download size limit (bytes)",
+        "type": "number",
+        "default": 10485760
+      }
     ],
     "instance_default": {
       "domain": "https://open.feishu.cn",
       "host": "0.0.0.0",
       "port": 8080,
-      "path": "/lark/webhook"
+      "path": "/lark/webhook",
+      "connection_mode": "webhook",
+      "auto_download_media": false,
+      "enrich_user_names": false,
+      "user_cache_seconds": 600,
+      "max_download_bytes": 10485760
     }
   }
 }

@@ -79,19 +79,29 @@ func (i *IntVal) UnmarshalJSON(b []byte) error {
 }
 
 type InstanceConfig struct {
-	Name           Str    `json:"name"`
-	CorpID         Str    `json:"corp_id"`
-	AgentID        Str    `json:"agent_id"`
-	Secret         Str    `json:"secret"`
-	Token          Str    `json:"token"`
-	EncodingAESKey Str    `json:"encoding_aes_key"`
-	AESKeyAlias    Str    `json:"aes_key"`
-	Port           IntVal `json:"port"`
-	CallbackHost   Str    `json:"callback_host"`
-	WebhookPath    Str    `json:"webhook_path"`
-	APIBaseURL     Str    `json:"api_base_url"`
-	BotUserID      Str    `json:"bot_user_id"`
-	KFName         Str    `json:"kf_name"`
+	Name                 Str    `json:"name"`
+	CorpID               Str    `json:"corp_id"`
+	AgentID              Str    `json:"agent_id"`
+	Secret               Str    `json:"secret"`
+	Token                Str    `json:"token"`
+	EncodingAESKey       Str    `json:"encoding_aes_key"`
+	AESKeyAlias          Str    `json:"aes_key"`
+	Port                 IntVal `json:"port"`
+	CallbackHost         Str    `json:"callback_host"`
+	WebhookPath          Str    `json:"webhook_path"`
+	APIBaseURL           Str    `json:"api_base_url"`
+	BotUserID            Str    `json:"bot_user_id"`
+	KFName               Str    `json:"kf_name"`
+	PassiveReplyText     Str    `json:"passive_reply_text"`
+	PassiveReplyEncrypt  *bool  `json:"passive_reply_encrypt"`
+	DownloadInboundMedia bool   `json:"download_inbound_media"`
+}
+
+func (c InstanceConfig) passiveReplyEncrypt() bool {
+	if c.PassiveReplyEncrypt == nil {
+		return true
+	}
+	return *c.PassiveReplyEncrypt
 }
 
 func (c InstanceConfig) encodingKey() string {
@@ -256,6 +266,8 @@ func validateInstance(c *InstanceConfig, index int, seen map[string]int) error {
 	c.CallbackHost = Str(c.callbackHost())
 	c.WebhookPath = Str(c.webhookPath())
 	c.APIBaseURL = Str(normalizeAPIBase(c.APIBaseURL.String()))
+	c.KFName = Str(strings.TrimSpace(c.KFName.String()))
+	c.PassiveReplyText = Str(strings.TrimSpace(c.PassiveReplyText.String()))
 	if c.Name == "" {
 		return fmt.Errorf("%s.name is required", prefix)
 	}
@@ -289,8 +301,10 @@ func validateInstance(c *InstanceConfig, index int, seen map[string]int) error {
 		return fmt.Errorf("%s.port must be between 1 and 65535", prefix)
 	}
 	c.Port = IntVal(port)
-	if strings.TrimSpace(c.KFName.String()) != "" {
-		return fmt.Errorf("%s.kf_name: WeChat customer-service (KF) mode is not implemented; use the self-built app callback mode", prefix)
+	if c.KFName != "" {
+		if strings.ContainsAny(c.KFName.String(), " \t\r\n") {
+			return fmt.Errorf("%s.kf_name: must not contain whitespace", prefix)
+		}
 	}
 	u, err := url.Parse(c.APIBaseURL.String())
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
@@ -383,6 +397,13 @@ func adapterSchema() AdapterSchema {
 			{Key: "api_base_url", Label: "API base URL", Type: "text", Default: defaultAPIBaseURL},
 			{Key: "bot_user_id", Label: "Bot user id (optional)", Type: "text",
 				Description: "Inbound messages from this user id are dropped as self messages."},
+			{Key: "kf_name", Label: "WeChat KF open_kfid (optional)", Type: "text",
+				Description: "Enable WeChat customer-service (KF) mode: callback kf_msg_or_event triggers kf/sync_msg and replies use kf/send_msg."},
+			{Key: "passive_reply_text", Label: "Passive reply text (optional)", Type: "textarea",
+				Description: "If set, callbacks synchronously return a passive reply XML (encrypted by default)."},
+			{Key: "passive_reply_encrypt", Label: "Encrypt passive reply", Type: "switch", Default: true},
+			{Key: "download_inbound_media", Label: "Download inbound media", Type: "switch", Default: false,
+				Description: "Download inbound image/voice/video/file media via media/get and attach bytes to the event segment."},
 		},
 	}
 }

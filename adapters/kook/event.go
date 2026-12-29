@@ -11,6 +11,7 @@ var kookMentionRe = regexp.MustCompile(`\((met|rol)\)([^()]+)\((?:met|rol)\)`)
 
 type kookExtra struct {
 	Type        json.RawMessage `json:"type"`
+	Body        json.RawMessage `json:"body"`
 	GuildID     string          `json:"guild_id"`
 	ChannelName string          `json:"channel_name"`
 	Role        string          `json:"role"`
@@ -71,7 +72,7 @@ func convertKookMessage(d kookMessageData, botID string, now int64) *EventPayloa
 		return nil
 	}
 	if d.Type == 255 { // SYSTEM
-		return nil
+		return convertKookSystemEvent(d, botID, now)
 	}
 
 	msgType := "group"
@@ -213,6 +214,120 @@ func convertKookMessage(d kookMessageData, botID string, now int64) *EventPayloa
 		ev.Time = d.MsgTimestamp
 	}
 	return ev
+}
+
+// convertKookSystemEvent parses KOOK system messages (type 255), notably
+// button click callbacks (extra.type=message_btn_click with extra.body / content
+// carrying msg_id, user_id and value) into a notice event.
+func convertKookSystemEvent(d kookMessageData, botID string, now int64) *EventPayload {
+	eventType := ""
+	if strings.TrimSpace(string(d.Extra.Type)) != "" {
+		eventType = strings.TrimSpace(rawContentString(d.Extra.Type))
+	}
+	body := map[string]any{}
+	mergeRawObject := func(raw json.RawMessage) {
+		if len(raw) == 0 || string(raw) == "null" {
+			return
+		}
+		var obj map[string]any
+		if json.Unmarshal(raw, &obj) == nil && obj != nil {
+			for k, v := range obj {
+				if _, exists := body[k]; !exists {
+					body[k] = v
+				}
+			}
+			return
+		}
+		var s string
+		if json.Unmarshal(raw, &s) == nil && strings.HasPrefix(strings.TrimSpace(s), "{") {
+			if json.Unmarshal([]byte(s), &obj) == nil && obj != nil {
+				for k, v := range obj {
+					if _, exists := body[k]; !exists {
+						body[k] = v
+					}
+				}
+			}
+		}
+	}
+	mergeRawObject(d.Extra.Body)
+	mergeRawObject(d.Content)
+	if eventType == "" {
+		eventType = strings.TrimSpace(toStr(body["type"]))
+	}
+	if eventType == "" {
+		eventType = "system"
+	}
+	if eventType == "system" && d.Extra.Body == nil && len(body) == 0 {
+		return nil
+	}
+	userID := firstNonEmptyKook(toStr(body["user_id"]), toStr(body["author_id"]), d.AuthorID)
+	msgID := firstNonEmptyKook(toStr(body["msg_id"]), d.MsgID)
+	value := firstNonEmptyKook(toStr(body["value"]), toStr(body["data"]), toStr(body["content"]))
+	groupID := d.TargetID
+	msgType := "group"
+	switch strings.ToUpper(strings.TrimSpace(d.ChannelType)) {
+	case "PERSON":
+		msgType = "private"
+		groupID = ""
+	case "GROUP", "BROADCAST":
+		if groupID == "" {
+			groupID = firstNonEmptyKook(toStr(body["channel_id"]), toStr(body["target_id"]))
+		}
+	default:
+		if d.ChannelType == "" {
+			msgType = "private"
+			groupID = ""
+		}
+	}
+	guildID := firstNonEmptyKook(d.Extra.GuildID, toStr(body["guild_id"]))
+	rawBody := ""
+	if len(d.Extra.Body) > 0 {
+		rawBody = strings.TrimSpace(string(d.Extra.Body))
+	}
+	if rawBody == "" && value != "" {
+		rawBody = value
+	}
+	segments := []Segment{textSegment(value)}
+	nickname := userID
+	if d.Extra.Author != nil {
+		nickname = firstNonEmptyKook(d.Extra.Author.Username, d.Extra.Author.Nickname, userID)
+	}
+	ev := &EventPayload{
+		Kind:        "notice",
+		Type:        "notice." + eventType,
+		Adapter:     adapterName,
+		BotID:       botID,
+		Time:        eventTime(d.MsgTimestamp/1000, now),
+		MessageType: msgType,
+		SubType:     eventType,
+		UserID:      userID,
+		GroupID:     groupID,
+		GroupName:   firstNonEmptyKook(d.Extra.ChannelName, guildID),
+		MessageID:   msgID,
+		RawMessage:  rawBody,
+		Text:        value,
+		NoticeType:  eventType,
+		OperatorID:  userID,
+		Sender: SenderInfo{
+			UserID:   userID,
+			Nickname: nickname,
+			Role:     normalizeRole(d.Extra.Role),
+		},
+		Message: &Message{Segments: segments, Raw: rawBody},
+	}
+	if d.MsgTimestamp > 0 && d.MsgTimestamp < 100_000_000_000 {
+		ev.Time = d.MsgTimestamp
+	}
+	return ev
+}
+
+func firstNonEmptyKook(values ...string) string {
+	for _, v := range values {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
 }
 
 func parseKookKMarkdown(raw string, names, roleNames map[string]string) []Segment {

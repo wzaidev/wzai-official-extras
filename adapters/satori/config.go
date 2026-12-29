@@ -31,6 +31,8 @@ type InstanceConfig struct {
 	LegacyHeartbeat      int    `json:"satori_heartbeat_interval"`
 	ReconnectDelay       int    `json:"reconnect_delay"`
 	LegacyReconnectDelay int    `json:"satori_reconnect_delay"`
+	MaxUploadBytes       int64  `json:"max_upload_bytes"`
+	CacheTTL             int    `json:"cache_ttl"`
 }
 
 type AdapterField struct {
@@ -59,6 +61,8 @@ func adapterSchema() AdapterSchema {
 			"auto_reconnect":     true,
 			"heartbeat_interval": 10,
 			"reconnect_delay":    5,
+			"max_upload_bytes":   10485760,
+			"cache_ttl":          300,
 		},
 		InstanceFields: []AdapterField{
 			{Key: "name", Label: "Instance name", Type: "text", Placeholder: "satori"},
@@ -73,6 +77,10 @@ func adapterSchema() AdapterSchema {
 			{Key: "auto_reconnect", Label: "Auto reconnect", Type: "switch", Default: true},
 			{Key: "heartbeat_interval", Label: "Heartbeat interval (s)", Type: "number", Default: 10},
 			{Key: "reconnect_delay", Label: "Reconnect delay (s)", Type: "number", Default: 5},
+			{Key: "max_upload_bytes", Label: "Max upload size (bytes)", Type: "number", Default: 10485760,
+				Description: "Maximum bytes accepted for /upload media uploads."},
+			{Key: "cache_ttl", Label: "Info cache TTL (s)", Type: "number", Default: 300,
+				Description: "Cache lifetime for guild/member.list lookups."},
 		},
 	}
 }
@@ -157,6 +165,12 @@ func normalizeInstance(c *InstanceConfig, index int) {
 	if c.ReconnectDelay < 1 {
 		c.ReconnectDelay = 1
 	}
+	if c.MaxUploadBytes <= 0 {
+		c.MaxUploadBytes = 10 << 20
+	}
+	if c.CacheTTL <= 0 {
+		c.CacheTTL = 300
+	}
 }
 
 func validateInstance(c InstanceConfig, index int) error {
@@ -170,6 +184,9 @@ func validateInstance(c InstanceConfig, index int) error {
 	u, err := url.Parse(c.APIBaseURL)
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return fmt.Errorf("%s.api_base_url must be a valid http(s) URL", prefix)
+	}
+	if c.MaxUploadBytes < 1 || c.MaxUploadBytes > 64<<20 {
+		return fmt.Errorf("%s.max_upload_bytes must be between 1 and 67108864", prefix)
 	}
 	return nil
 }

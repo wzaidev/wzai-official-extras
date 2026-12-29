@@ -22,6 +22,9 @@ type InstanceConfig struct {
 	BotID                    string `json:"bot_id"`
 	Reconnect                *bool  `json:"reconnect"`
 	ReconnectIntervalSeconds int64  `json:"reconnect_interval_seconds"`
+	EnableEvents             *bool  `json:"enable_events"`
+	DownloadInboundMedia     *bool  `json:"download_inbound_media"`
+	MediaMaxBytes            int64  `json:"media_max_bytes"`
 }
 
 func (c InstanceConfig) botID() string {
@@ -47,6 +50,21 @@ func (c InstanceConfig) reconnectInterval() int64 {
 		return c.ReconnectIntervalSeconds
 	}
 	return 10
+}
+
+func (c InstanceConfig) eventsEnabled() bool {
+	return c.EnableEvents == nil || *c.EnableEvents
+}
+
+func (c InstanceConfig) downloadInboundMedia() bool {
+	return c.DownloadInboundMedia == nil || *c.DownloadInboundMedia
+}
+
+func (c InstanceConfig) mediaMaxBytes() int64 {
+	if c.MediaMaxBytes > 0 {
+		return c.MediaMaxBytes
+	}
+	return 10 << 20
 }
 
 // parseConfigPayload accepts {"instances":[...]}, a bare instances array, or
@@ -158,6 +176,17 @@ func normalizeInstance(c *InstanceConfig) {
 	if c.ReconnectIntervalSeconds == 0 {
 		c.ReconnectIntervalSeconds = 10
 	}
+	if c.EnableEvents == nil {
+		v := true
+		c.EnableEvents = &v
+	}
+	if c.DownloadInboundMedia == nil {
+		v := true
+		c.DownloadInboundMedia = &v
+	}
+	if c.MediaMaxBytes == 0 {
+		c.MediaMaxBytes = 10 << 20
+	}
 }
 
 func validateInstance(c InstanceConfig, index int, seen, seenBot map[string]int) error {
@@ -180,6 +209,9 @@ func validateInstance(c InstanceConfig, index int, seen, seenBot map[string]int)
 	}
 	if c.ReconnectIntervalSeconds < 0 {
 		return fmt.Errorf("%s.reconnect_interval_seconds must not be negative", prefix)
+	}
+	if c.MediaMaxBytes < 0 || c.MediaMaxBytes > 100<<20 {
+		return fmt.Errorf("%s.media_max_bytes must be between 0 and %d", prefix, 100<<20)
 	}
 	botID := c.botID()
 	if prev, ok := seenBot[botID]; ok {
@@ -247,6 +279,9 @@ func adapterSchema() AdapterSchema {
 			"markdown":                   false,
 			"reconnect":                  true,
 			"reconnect_interval_seconds": 10,
+			"enable_events":              true,
+			"download_inbound_media":     true,
+			"media_max_bytes":            10 << 20,
 		},
 		InstanceFields: []AdapterField{
 			{Key: "name", Label: "Instance name", Type: "text", Required: true,
@@ -261,6 +296,12 @@ func adapterSchema() AdapterSchema {
 				Description: "Send sampleMarkdown instead of sampleText."},
 			{Key: "reconnect", Label: "Reconnect", Type: "switch", Default: true},
 			{Key: "reconnect_interval_seconds", Label: "Initial reconnect delay (s)", Type: "number", Default: 10},
+			{Key: "enable_events", Label: "Subscribe event topics", Type: "switch", Default: true,
+				Description: "Subscribe to EVENT topic frames and convert them to host events."},
+			{Key: "download_inbound_media", Label: "Download inbound media", Type: "switch", Default: true,
+				Description: "Resolve downloadCode/fileKey via the robot media API and attach URL/base64 metadata."},
+			{Key: "media_max_bytes", Label: "Media size limit (bytes)", Type: "number", Default: 10 << 20,
+				Description: "Maximum inbound/outbound media size accepted (default 10 MiB)."},
 		},
 	}
 }

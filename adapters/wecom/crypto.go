@@ -186,4 +186,10 @@ type wecomMessageXML struct {
 	Title        string   `xml:"Title"`
 	Description  string   `xml:"Description"`
 	URL          string   `xml:"Url"`
+	EventToken   string   `xml:"Token"`
+	OpenKfID     string   `xml:"OpenKfId"`
+	CardType     string   `xml:"CardType"`
+	ButtonKey    string   `xml:"ButtonKey"`
+	FileName     string   `xml:"FileName"`
+	SelectedType string   `xml:"SelectedType"`
 }

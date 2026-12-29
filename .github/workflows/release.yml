@@ -5,6 +5,11 @@ on:
     tags:
       - 'v*'
 
+# One release per tag/ref; do not cancel an in-flight publish, just serialize.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 permissions:
   contents: write
 
@@ -12,7 +17,7 @@ jobs:
   build:
     name: Build ${{ matrix.platform }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -21,27 +26,48 @@ jobs:
             os: ubuntu-latest
           - platform: linux-arm64
             os: ubuntu-latest
+          - platform: linux-musl-amd64
+            os: ubuntu-latest
+            docker_platform: linux/amd64
+          - platform: linux-musl-arm64
+            os: ubuntu-latest
+            docker_platform: linux/arm64
           - platform: windows-amd64
             os: windows-latest
-          # macOS builds are intentionally disabled: Go c-shared libraries need
-          # clang with a matching macOS SDK. To enable native darwin-arm64,
-          # add:
-          #   - platform: darwin-arm64
-          #     os: macos-14
-          # darwin-amd64 needs an x86_64 SDK/runner (e.g. macos-13 if still
-          # available) or a verified CC="clang -arch x86_64" cross build.
+          # macOS: GitHub-hosted macos-15 standard runners are arm64 and ship
+          # an Apple clang + universal macOS SDK. Go derives -arch from
+          # GOARCH for both cgo compile and external linking, so the same
+          # runner cross-builds darwin-arm64 and darwin-amd64 with CC=clang.
+          - platform: darwin-arm64
+            os: macos-15
+            cc: clang
+          - platform: darwin-amd64
+            os: macos-15
+            cc: clang
     steps:
       - uses: actions/checkout@v4
 
       - name: Setup Go
+        if: ${{ !startsWith(matrix.platform, 'linux-musl-') }}
         uses: actions/setup-go@v7
         with:
           go-version: stable
+          cache: true
+          cache-dependency-path: |
+            adapters/*/go.mod
+            adapters/*/go.sum
 
       - name: Setup Python
+        if: ${{ !startsWith(matrix.platform, 'linux-musl-') }}
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+
+      - name: Setup QEMU (musl arm64)
+        if: matrix.platform == 'linux-musl-arm64'
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
 
       - name: Install ARM64 cross toolchain
         if: matrix.platform == 'linux-arm64'
@@ -60,23 +86,67 @@ jobs:
           path-type: inherit
           install: mingw-w64-x86_64-gcc
 
-      - name: Build adapter libraries (Linux)
-        if: startsWith(matrix.platform, 'linux-')
+      - name: Build bundle (glibc Linux)
+        if: matrix.platform == 'linux-amd64' || matrix.platform == 'linux-arm64'
         shell: bash
         run: |
           set -euo pipefail
           if [ "${{ matrix.platform }}" = "linux-arm64" ]; then
             export CC=aarch64-linux-gnu-gcc
           fi
-          python3 scripts/build-adapters.py --platform "${{ matrix.platform }}" --out-dir dist --require-any
+          python3 scripts/build-bundle.py --platform "${{ matrix.platform }}" --out-dir dist --require-any
 
-      - name: Build adapter libraries (Windows)
+      - name: Build bundle (Alpine/musl Linux in container)
+        if: startsWith(matrix.platform, 'linux-musl-')
+        shell: bash
+        env:
+          DOCKER_PLATFORM: ${{ matrix.docker_platform }}
+          TARGET_PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          docker run --rm --platform "$DOCKER_PLATFORM" \
+            -v "$PWD":/src -w /src \
+            -e CGO_ENABLED=1 \
+            -e TARGET_PLATFORM="$TARGET_PLATFORM" \
+            golang:1.27-alpine sh -c \
+            'apk add --no-cache build-base python3 && python3 scripts/build-bundle.py --platform "$TARGET_PLATFORM" --out-dir dist --require-any'
+
+      - name: Build bundle (Windows)
         if: matrix.platform == 'windows-amd64'
         shell: msys2 {0}
         run: |
           set -euo pipefail
           export PATH="/mingw64/bin:$PATH"
-          python scripts/build-adapters.py --platform windows-amd64 --out-dir dist --require-any
+          python scripts/build-bundle.py --platform windows-amd64 --out-dir dist --require-any
+
+      - name: Build bundle (macOS) and verify architecture
+        if: startsWith(matrix.platform, 'darwin-')
+        shell: bash
+        env:
+          CC: ${{ matrix.cc }}
+        run: |
+          set -euo pipefail
+          platform="${{ matrix.platform }}"
+          python3 scripts/build-bundle.py --platform "$platform" --out-dir dist --require-any
+          shopt -s nullglob
+          libs=(dist/*/"$platform"/*.dylib)
+          if (( ${#libs[@]} == 0 )); then
+            echo "::error::no .dylib artifacts built for $platform"
+            exit 1
+          fi
+          case "$platform" in
+            darwin-arm64) want=arm64 ;;
+            darwin-amd64) want=x86_64 ;;
+            *) echo "::error::unexpected macOS platform $platform"; exit 1 ;;
+          esac
+          for lib in "${libs[@]}"; do
+            archs="$(lipo -archs "$lib" | tr -d '[:space:]')"
+            if [ "$archs" != "$want" ]; then
+              echo "::error::$lib has architecture(s) '$archs', expected '$want'"
+              exit 1
+            fi
+          done
+          echo "verified ${#libs[@]} $platform dylib(s) are $want"
 
       - name: Upload dist artifacts
         uses: actions/upload-artifact@v7
@@ -135,7 +205,7 @@ jobs:
               for problem in problems:
                   print(f"::error::{problem}")
               sys.exit(1)
-          print(f"all {count} adapter(s) match {tag}")
+          print(f"all {count} adapter/bundle metadata files match {tag}")
           PY
 
       - name: Generate release assets and index.json
@@ -154,6 +224,54 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/build-index.py --check --dist-dir dist --output release-assets/index.json
+
+      - name: Verify release index covers all platforms and built bundles
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import pathlib
+          import sys
+
+          sys.path.insert(0, "scripts")
+          import plugin_common as pc
+
+          release_dir = pathlib.Path("release-assets")
+          index = json.loads((release_dir / "index.json").read_text(encoding="utf-8-sig"))
+          plugins = index.get("plugins", [])
+          expected_platforms = set(pc.PLATFORM_ORDER)
+          expected_ids = {
+              p.name for p in pathlib.Path("dist").iterdir() if p.is_dir()
+          }
+          problems = []
+          if not plugins:
+              problems.append("release index has no plugins")
+          if "official-extras" not in expected_ids:
+              problems.append("official-extras bundle was not built")
+          indexed_ids = {entry.get("id") for entry in plugins}
+          for pid in sorted(expected_ids - indexed_ids):
+              problems.append(f"plugin {pid!r} is missing from release index.json")
+          for entry in plugins:
+              pid = entry.get("id")
+              got = set(entry.get("platforms", {}))
+              missing = sorted(expected_platforms - got)
+              extra = sorted(got - expected_platforms)
+              if missing or extra:
+                  problems.append(f"{pid}: missing={missing} extra={extra}")
+              for platform in sorted(got & expected_platforms):
+                  asset = release_dir / pc.release_asset_name(pid, platform)
+                  if not asset.is_file():
+                      problems.append(f"{pid}: missing release asset {asset.name}")
+          if problems:
+              for problem in problems:
+                  print(f"::error::{problem}")
+              sys.exit(1)
+          print(
+              f"release index covers all {len(expected_platforms)} platform(s) "
+              f"for {len(plugins)} plugin(s)"
+          )
+          PY
 
       - name: Publish GitHub Release
         shell: bash

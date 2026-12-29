@@ -21,10 +21,11 @@ type mkReq struct {
 }
 
 type mkFake struct {
-	mu       sync.Mutex
-	requests []mkReq
-	wsToken  string
-	wsChans  []string
+	mu            sync.Mutex
+	requests      []mkReq
+	wsToken       string
+	wsChans       []string
+	notifications []any
 }
 
 func newMisskeyFakeServer(t *testing.T) (*httptest.Server, *mkFake) {
@@ -101,6 +102,16 @@ func newMisskeyFakeServer(t *testing.T) (*httptest.Server, *mkFake) {
 			_, _ = w.Write([]byte(`{"id":"new-chat","text":"ok"}`))
 		case "/api/chat/messages/create-to-room":
 			_, _ = w.Write([]byte(`{"id":"new-room","text":"ok"}`))
+		case "/api/chat/typing":
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/api/i/notifications":
+			fake.mu.Lock()
+			items := append([]any(nil), fake.notifications...)
+			fake.mu.Unlock()
+			if items == nil {
+				items = []any{}
+			}
+			_ = json.NewEncoder(w).Encode(items)
 		case "/api/drive/files/create":
 			_, _ = w.Write([]byte(`{"id":"file1","name":"a.png"}`))
 		case "/api/users/show":
@@ -360,6 +371,178 @@ func TestMisskeySend(t *testing.T) {
 		t.Fatal("empty message should fail")
 	}
 }
+
+func TestMisskeyRenoteCWPollChatReplyTypingAndReplay(t *testing.T) {
+	srv, fake := newMisskeyFakeServer(t)
+	cfg := InstanceConfig{
+		Name: "mk", MisskeyURL: srv.URL, MisskeyToken: "tok",
+		DefaultVisibility: "public", MaxMessageLength: 3000,
+		DefaultCW: "spoiler", EnableTyping: boolPtr(true), ReplayMissed: boolPtr(true),
+	}
+	m := newPlatformConn(cfg, newPluginAdapter()).(*misskeyConn)
+	m.botID = "bot1"
+	m.botUsername = "mybot"
+
+	// inbound renote/quote + CW + sensitive + poll
+	note := map[string]any{
+		"id": "n20", "createdAt": "2024-01-01T00:00:00Z",
+		"text": "look @mybot", "cw": "spoilers",
+		"user": map[string]any{"id": "u1", "username": "alice", "name": "Alice"},
+		"renote": map[string]any{
+			"id": "n19", "text": "quoted text",
+			"user": map[string]any{"id": "u2", "username": "bob", "name": "Bob"},
+		},
+		"poll": map[string]any{
+			"multiple": true,
+			"choices": []any{
+				map[string]any{"text": "yes", "votes": float64(2)},
+				map[string]any{"text": "no", "votes": float64(1)},
+			},
+		},
+	}
+	ev := m.convertNote(context.Background(), note)
+	if ev == nil {
+		t.Fatal("nil note event")
+	}
+	if ev.CW != "spoilers" || !ev.Sensitive || ev.QuoteID != "n19" {
+		t.Fatalf("bad cw/sensitive/quote: cw=%q sens=%v quote=%q", ev.CW, ev.Sensitive, ev.QuoteID)
+	}
+	var types []string
+	var quoteSeg *Segment
+	var pollSeg *Segment
+	for i := range ev.Message.Segments {
+		s := &ev.Message.Segments[i]
+		types = append(types, s.Type)
+		if s.Type == "quote" {
+			quoteSeg = s
+		}
+		if s.Data["poll"] == "true" {
+			pollSeg = s
+		}
+	}
+	if quoteSeg == nil || quoteSeg.Data["id"] != "19" && quoteSeg.Data["id"] != "n19" || quoteSeg.Data["text"] != "quoted text" || quoteSeg.Data["name"] != "Bob" {
+		t.Fatalf("bad quote segment: %+v", quoteSeg)
+	}
+	// quote should appear before text segments
+	if len(types) < 3 || types[0] != "quote" || types[1] != "at" && types[1] != "text" {
+		t.Fatalf("unexpected segment order: %v", types)
+	}
+	if pollSeg == nil || !strings.Contains(pollSeg.Data["text"], "[poll] (multiple)") || !strings.Contains(pollSeg.Data["text"], "yes (2)") || !strings.Contains(ev.Text, "yes") {
+		t.Fatalf("bad poll segment/text: %+v text=%q", pollSeg, ev.Text)
+	}
+
+	// chat reply metadata parsed
+	chat := map[string]any{
+		"id": "c9", "fromUserId": "u2", "fromUser": map[string]any{"id": "u2", "username": "bob"},
+		"text": "reply chat", "replyId": "c8",
+	}
+	cev := m.convertChatMessage(context.Background(), chat)
+	if cev == nil || cev.QuoteID != "c8" || cev.Message.Segments[0].Type != "reply" {
+		t.Fatalf("bad chat reply: %+v", cev)
+	}
+
+	// outbound renote via prefix, CW default, chat reply and typing
+	renoteMsg, _ := parseOutgoingMessage(json.RawMessage(`{"segments":[{"type":"text","data":{"text":"my comment"}}]}`))
+	if _, err := m.send(context.Background(), MessageTarget{Type: "group", GroupID: "renote:n2"}, renoteMsg); err != nil {
+		t.Fatalf("renote send failed: %v", err)
+	}
+	pureRenote, _ := parseOutgoingMessage(json.RawMessage(`{"segments":[{"type":"renote","data":{"id":"n3"}}]}`))
+	if _, err := m.send(context.Background(), MessageTarget{Type: "group", GroupID: "note:n-target"}, pureRenote); err != nil {
+		t.Fatalf("pure renote send failed: %v", err)
+	}
+	cwMsg, _ := parseOutgoingMessage(json.RawMessage(`{"segments":[{"type":"cw","data":{"text":"custom cw"}},{"type":"text","data":{"text":"body"}}]}`))
+	if _, err := m.send(context.Background(), MessageTarget{Type: "group", GroupID: "note:n4"}, cwMsg); err != nil {
+		t.Fatalf("cw send failed: %v", err)
+	}
+	chatMsg, _ := parseOutgoingMessage(json.RawMessage(`{"segments":[{"type":"reply","data":{"id":"c7"}},{"type":"text","data":{"text":"hi chat"}}]}`))
+	if _, err := m.send(context.Background(), MessageTarget{Type: "private", UserID: "u1"}, chatMsg); err != nil {
+		t.Fatalf("chat reply send failed: %v", err)
+	}
+
+	fake.mu.Lock()
+	var typingCalls int
+	var noteBodies []map[string]any
+	var chatBody map[string]any
+	for _, r := range fake.requests {
+		var body map[string]any
+		_ = json.Unmarshal([]byte(r.Body), &body)
+		switch r.Path {
+		case "/api/chat/typing":
+			typingCalls++
+		case "/api/notes/create":
+			noteBodies = append(noteBodies, body)
+		case "/api/chat/messages/create-to-user":
+			chatBody = body
+		}
+	}
+	fake.mu.Unlock()
+	if typingCalls == 0 {
+		t.Fatal("expected chat/typing call")
+	}
+	if len(noteBodies) != 3 {
+		t.Fatalf("expected 3 notes/create calls, got %d", len(noteBodies))
+	}
+	if noteBodies[0]["renoteId"] != "n2" || noteBodies[0]["text"] != "my comment" || noteBodies[0]["cw"] != "spoiler" {
+		t.Fatalf("bad renote body: %v", noteBodies[0])
+	}
+	if _, hasReply := noteBodies[0]["replyId"]; hasReply {
+		t.Fatalf("renote prefix should not set replyId: %v", noteBodies[0])
+	}
+	if noteBodies[1]["renoteId"] != "n3" || noteBodies[1]["replyId"] != "n-target" {
+		t.Fatalf("bad pure renote body: %v", noteBodies[1])
+	}
+	if noteBodies[2]["cw"] != "custom cw" || noteBodies[2]["text"] != "body" {
+		t.Fatalf("bad cw body: %v", noteBodies[2])
+	}
+	if chatBody == nil || chatBody["replyId"] != "c7" || chatBody["text"] != "hi chat" {
+		t.Fatalf("bad chat reply body: %v", chatBody)
+	}
+
+	// replay missed notifications after reconnect: skip already seen id, emit new one oldest->newest
+	m.a = newPluginAdapter()
+	m.mu.Lock()
+	m.seenNotifications["notif-old"] = time.Now()
+	m.lastNotification = "notif-old"
+	m.mu.Unlock()
+	newNotif := map[string]any{
+		"id": "notif-new", "type": "mention",
+		"note": map[string]any{
+			"id": "n30", "createdAt": "2024-01-01T00:00:05Z", "text": "hey @mybot",
+			"user": map[string]any{"id": "u1", "username": "alice", "name": "Alice"},
+		},
+	}
+	oldNotif := map[string]any{
+		"id": "notif-old", "type": "mention",
+		"note": map[string]any{"id": "n29", "text": "old @mybot", "user": map[string]any{"id": "u1", "username": "alice"}},
+	}
+	fake.mu.Lock()
+	fake.notifications = []any{newNotif, oldNotif}
+	fake.mu.Unlock()
+	m.replayMissedNotifications(context.Background())
+	calls := m.a.Poll()
+	if len(calls) != 1 {
+		t.Fatalf("expected 1 replayed notification, got %d", len(calls))
+	}
+	var p map[string]any
+	_ = json.Unmarshal(calls[0].Payload, &p)
+	evMap := asMap(p["event"])
+	if toStr(evMap["message_id"]) != "n30" {
+		t.Fatalf("wrong replayed note: %v", evMap)
+	}
+	fake.mu.Lock()
+	var replayReq *mkReq
+	for i := range fake.requests {
+		if fake.requests[i].Path == "/api/i/notifications" {
+			replayReq = &fake.requests[i]
+		}
+	}
+	fake.mu.Unlock()
+	if replayReq == nil || !strings.Contains(replayReq.Body, `"sinceId":"notif-old"`) {
+		t.Fatalf("replay request missing sinceId: %+v", replayReq)
+	}
+}
+
+func boolPtr(v bool) *bool { return &v }
 
 func TestMisskeyQueueAPIAndLifecycle(t *testing.T) {
 	a := newPluginAdapter()

@@ -2,7 +2,7 @@
   "id": "weixin_oc",
   "name": "weixin_oc",
   "description": "Weixin personal account OpenClaw/iLink (ilinkai) adapter for wzai: long-poll getupdates receive, sendmessage replies and CDN media upload, ported from AstrBot weixin_oc.",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "kind": "adapter",
   "license": "AGPL-3.0-or-later",
   "permissions": [

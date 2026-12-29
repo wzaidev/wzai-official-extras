@@ -32,9 +32,10 @@ type Message struct {
 }
 
 type MessageTarget struct {
-	Type    string `json:"type"`
-	UserID  string `json:"user_id,omitempty"`
-	GroupID string `json:"group_id,omitempty"`
+	Type     string `json:"type"`
+	UserID   string `json:"user_id,omitempty"`
+	GroupID  string `json:"group_id,omitempty"`
+	ChatCode string `json:"chat_code,omitempty"`
 }
 
 type SentMessage struct {

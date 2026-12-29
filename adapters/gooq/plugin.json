@@ -2,7 +2,7 @@
   "id": "gooq",
   "name": "gooq QQ Adapter",
   "description": "QQ PC protocol adapter backed by github.com/wzaidev/gooq (multi-instance sessions, signer, QR login, group/private messaging and group roles).",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "kind": "adapter",
   "license": "AGPL-3.0-only",
   "permissions": [

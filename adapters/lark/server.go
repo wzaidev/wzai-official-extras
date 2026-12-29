@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/sha256"
@@ -167,27 +168,55 @@ func (in *larkInstance) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	eventID := strVal(header, "event_id")
-	if eventID != "" && in.isDuplicate(eventID, time.Now()) {
-		writeJSONResponse(w, http.StatusOK, map[string]any{})
+	in.processEventPayload(in.owner, eventData, "")
+	writeJSONResponse(w, http.StatusOK, map[string]any{})
+}
+
+// processEventPayload converts one v2 event/card callback payload and emits it
+// to the host. It is shared by the webhook handler and the WebSocket client.
+func (in *larkInstance) processEventPayload(a *pluginAdapter, payload map[string]any, fallbackEventID string) {
+	if payload == nil || a == nil {
 		return
 	}
-
+	header := asMap(payload["header"])
+	eventID := firstNonEmpty(strVal(header, "event_id"), fallbackEventID)
+	if eventID != "" && in.isDuplicate(eventID, time.Now()) {
+		return
+	}
 	_, _, botOpenID := in.status()
-	if ev, ok := convertLarkEvent(eventData, in.botID, botOpenID, time.Now().Unix()); ok && ev != nil {
-		if ev.MessageType == "private" {
-			// Remember the p2p chat_id so a rejected open_id send can fall back.
-			event := asMap(eventData["event"])
-			message := asMap(event["message"])
-			if message != nil {
-				if chatID := strVal(message, "chat_id"); chatID != "" && ev.UserID != "" {
-					in.client.rememberPrivateChat(ev.UserID, chatID)
-				}
+	ev, ok := convertLarkEvent(payload, in.botID, botOpenID, time.Now().Unix())
+	if !ok || ev == nil {
+		ev, ok = convertLarkCardAction(payload, in.botID, time.Now().Unix())
+	}
+	if !ok || ev == nil {
+		return
+	}
+	if ev.EventID == "" {
+		ev.EventID = eventID
+	}
+	if ev.Kind == "message" && ev.MessageType == "private" {
+		// Remember the p2p chat_id so a rejected open_id send can fall back.
+		event := asMap(payload["event"])
+		message := asMap(event["message"])
+		if message != nil {
+			if chatID := strVal(message, "chat_id"); chatID != "" && ev.UserID != "" {
+				in.client.rememberPrivateChat(ev.UserID, chatID)
 			}
 		}
-		in.owner.emitEvent(*ev)
 	}
-	writeJSONResponse(w, http.StatusOK, map[string]any{})
+	if ev.Kind == "message" && ev.UserID != "" {
+		if in.cfg.enrichUserNames() {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			if name, err := in.client.getUserName(ctx, ev.UserID, false); err == nil && name != "" {
+				ev.Sender.Nickname = name
+			}
+			cancel()
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		in.client.enrichInboundMedia(ctx, ev)
+		cancel()
+	}
+	a.emitEvent(*ev)
 }
 
 func (in *larkInstance) serve(a *pluginAdapter) {

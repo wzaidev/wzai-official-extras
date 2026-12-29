@@ -2,6 +2,8 @@
 
 wzai 官方外置插件 / 协议适配器仓库：以原生动态库（`.dll` / `.so` / `.dylib`）形式发布符合 wzai 插件 ABI（v1）的适配器与插件，并提供共享 SDK、模板、索引与构建/发布工具。
 
+**发布形态（v1.1.0+）**：Releases 与 `index.json` 只发布一个 **all-in-one bundle**（`official-extras-<platform>.<ext>`，id `official-extras`），把全部 19 个适配器合并进同一个动态库、共享一份 Go runtime —— 单平台从约 145MB（19 个独立库）降到约 19MB（约 -87%）。安装后宿主仍把每个适配器作为独立插件注册，各自拥有独立配置 schema、权限审批、启停与状态。单个适配器源码仍保持独立 Go module，可继续单独测试和按需构建。
+
 - 主仓库：[wzaidev/wzai](https://github.com/wzaidev/wzai)
 - 插件索引：[`index.json`](index.json)（schema 1）
 - 开发指南：[`docs/plugin-development.md`](docs/plugin-development.md)
@@ -18,7 +20,9 @@ wzai 官方外置插件 / 协议适配器仓库：以原生动态库（`.dll` / 
 ├─ scripts/
 │  ├─ plugin_common.py   # 平台表、plugin.json 校验、产物发现等共享逻辑
 │  ├─ build-index.py     # 扫描 adapters/*/plugin.json + dist/ 生成/校验 index.json
-│  └─ build-adapters.py  # 按平台构建 c-shared 产物到 dist/<id>/<platform>/<id>.<ext>
+│  ├─ build-adapters.py  # 按平台单独构建各适配器（开发/按需）
+│  └─ build-bundle.py    # 把全部适配器合并为一个 bundle 动态库（发布用）
+├─ adapters/bundle/      # bundle 元数据（id: official-extras，kind: bundle）
 ├─ docs/
 │  ├─ plugin-development.md  # ABI、adapter.poll、权限、事件 payload、schema、构建
 │  └─ index-format.md        # index.json schema、脚本用法、插件市场源、发布流程
@@ -29,7 +33,7 @@ wzai 官方外置插件 / 协议适配器仓库：以原生动态库（`.dll` / 
 
 ## 官方插件清单
 
-官方仓库包含 **19 个适配器插件**：AstrBot 的 18 个协议适配器移植（Go c-shared 动态库）+ `gooq`（QQ PC 协议，AGPL-3.0-only）。所有插件均在 `adapters/*/plugin.json` 与 [`index.json`](index.json) 中声明。
+官方仓库包含 **19 个适配器插件**：AstrBot 的 18 个协议适配器移植（Go c-shared 动态库）+ `gooq`（QQ PC 协议，AGPL-3.0-only）。单个适配器元数据在 `adapters/<id>/plugin.json`；发布时打包为 `official-extras` bundle（`adapters/bundle/plugin.json`），宿主通过 bundle ABI 将其中每个适配器分别注册、授权和启停。
 
 | 插件 ID | 类型 | 说明 | 声明权限 | 许可证 |
 | --- | --- | --- | --- | --- |
@@ -64,13 +68,13 @@ wzai 管理界面提供 `/control/market`（插件市场），首次启动自动
 `https://raw.githubusercontent.com/wzaidev/wzai-official-extras/main/index.json`
 
 1. 用 root 或具有 `plugins` + `admin` 权限的账号登录 WebUI，打开 **插件市场**。
-2. 刷新目录，选择对应平台的适配器点击 **安装**。市场会下载动态库、校验 `sha256` 并原子安装到 `plugins_ext/`，写入 `data/plugin_market.json`，随后触发热重载。
-3. 声明了敏感权限（如 `network`）的插件会进入 **pending**，在 WebUI 的外部插件权限页（`/control/plugins`）批准后才会启动。
+2. 刷新目录，选择 `Official Extras Adapter Bundle`（`official-extras`）点击 **安装**。市场会按当前平台（含 Alpine/musl 自动识别）下载 `official-extras-<platform>.<ext>`、校验 `sha256` 并原子安装到 `plugins_ext/`，写入 `data/plugin_market.json`，随后触发热重载。一个 bundle 即包含全部 19 个适配器。
+3. bundle 内的适配器按各自 `plugin.register` 权限独立展示：声明敏感权限（如 `network`）的适配器会进入 **pending**，在 WebUI 的外部插件权限页（`/control/plugins`）分别批准后才会启动；未配置/未批准的适配器不会占用连接。
 4. 可在插件市场添加其他索引源（`POST /api/plugins/market/sources`，body `{"url":"https://.../index.json"}`），目录会合并展示。
 
 ### 方式二：手动下载安装
 
-1. 从 [Releases](https://github.com/wzaidev/wzai-official-extras/releases) 下载 `<id>-<platform>.<ext>`，或按 [`index.json`](index.json) 中 `platforms.<platform>.url` 下载并校验 `sha256`，放入部署目录的 `plugins_ext/`（或 `wzai.yaml` 中 `external_dir` 指定的目录），文件名为 `<id>.<ext>`（如 `telegram.dll`、`telegram.so`）。
+1. 从 [Releases](https://github.com/wzaidev/wzai-official-extras/releases) 下载 `official-extras-<platform>.<ext>`（或按 [`index.json`](index.json) 中 `platforms.<platform>.url` 下载并校验 `sha256`），放入部署目录的 `plugins_ext/`（或 `wzai.yaml` 中 `external_dir` 指定的目录），文件名保持 `official-extras.<ext>`。
 2. 在 `wzai.yaml` 中配置 `adapters.<id>`，例如：
 
    ```yaml
@@ -125,7 +129,14 @@ wzai 管理界面提供 `/control/market`（插件市场），首次启动自动
 ## 构建
 
 ```sh
-# 使用脚本（推荐）：产出 dist/<id>/<platform>/<id>.<ext>，可选扁平 release 资产
+# 发布 build：所有适配器合成一个 bundle，产出 dist/official-extras/<platform>/official-extras.<ext>
+python scripts/build-bundle.py --platform linux-amd64 --out-dir dist --release-dir release-assets
+python scripts/build-bundle.py --platform linux-amd64 --out-dir dist
+python scripts/build-bundle.py --platform windows-amd64 --out-dir dist   # MinGW-w64 gcc
+python scripts/build-bundle.py --platform darwin-arm64 --out-dir dist    # clang / Xcode CLT
+# Alpine/musl 需在 Alpine 容器（build-base）内构建，平台键为 linux-musl-amd64/arm64
+
+# 开发/按需单独构建某个适配器：dist/<id>/<platform>/<id>.<ext>
 python scripts/build-adapters.py --platform linux-amd64 --out-dir dist --release-dir release-assets
 python scripts/build-adapters.py --platform linux-arm64 --out-dir dist      # 需设置 CC=aarch64-linux-gnu-gcc
 python scripts/build-adapters.py --platform windows-amd64 --out-dir dist    # 需 MinGW-w64 gcc
@@ -146,6 +157,7 @@ CGO_ENABLED=1 go build -buildmode=c-shared -trimpath -ldflags "-s -w" \
 | `windows-amd64` | `.dll` | Go + MinGW-w64 gcc |
 | `linux-amd64` | `.so` | Go + gcc |
 | `linux-arm64` | `.so` | Go + `aarch64-linux-gnu-gcc`（交叉） |
+| `linux-musl-amd64` / `linux-musl-arm64` | `.so` | Alpine 容器 + `build-base`（musl） |
 | `darwin-amd64` / `darwin-arm64` | `.dylib` | Go + clang（需 macOS SDK） |
 
 测试：`cd sdk && go test ./...`；`cd adapters/_template && CGO_ENABLED=0 go test ./...`。
@@ -158,7 +170,7 @@ CGO_ENABLED=1 go build -buildmode=c-shared -trimpath -ldflags "-s -w" \
   - 默认只包含至少有一个已构建产物的插件；`--include-unbuilt` 可输出空 `platforms` 的条目。
 - **校验索引**：`python scripts/build-index.py --check`（校验 schema、元数据一致性、平台键、url/sha256/size；本地存在 `dist/` 时校验哈希与大小）。
 - **CI**（`.github/workflows/ci.yml`）：校验 `index.json`、运行 SDK 测试、测试并构建各 Go 适配器（Linux c-shared + 模板冒烟构建）以及 Windows 无 cgo 测试。
-- **发布**（`.github/workflows/release.yml`）：推送 `v*` tag 触发；矩阵构建 `linux-amd64`、`linux-arm64`（交叉）、`windows-amd64`（MSYS2 MinGW）；macOS 因 cgo/SDK 限制先以注释形式保留说明；校验 tag 与 `plugin.json.version` 一致后生成扁平资产与 `index.json` 并上传 GitHub Release。
+- **发布**（`.github/workflows/release.yml`）：推送 `v*` tag 触发；7 平台矩阵并行构建 bundle：`linux-amd64`、`linux-arm64`、`linux-musl-amd64`、`linux-musl-arm64`（Alpine 容器 + QEMU 交叉）、`windows-amd64`（MSYS2 MinGW）、`darwin-arm64`、`darwin-amd64`（macOS clang，`lipo` 校验架构）；校验 tag 与所有 `plugin.json.version` 一致后生成扁平 bundle 资产与 `index.json` 并上传 GitHub Release。
 - 详见 [`docs/index-format.md`](docs/index-format.md)。
 
 ## 插件市场索引源
@@ -172,7 +184,7 @@ Content-Type: application/json
 {"url": "https://raw.githubusercontent.com/wzaidev/wzai-official-extras/main/index.json", "name": "wzai 官方外置适配器"}
 ```
 
-索引格式（schema 1）与校验规则见 [`docs/index-format.md`](docs/index-format.md)；`platforms` 按 `windows-amd64`、`linux-amd64`、`linux-arm64`、`darwin-amd64`、`darwin-arm64` 提供 `url`/`sha256`/`size`，市场会在安装前校验平台、扩展名、大小与 SHA-256。
+索引格式（schema 1）与校验规则见 [`docs/index-format.md`](docs/index-format.md)；`platforms` 按 `windows-amd64`、`linux-amd64`、`linux-arm64`、`linux-musl-amd64`、`linux-musl-arm64`、`darwin-amd64`、`darwin-arm64` 提供 `url`/`sha256`/`size`，市场会在安装前校验平台、扩展名、大小与 SHA-256；Linux 上检测到 musl（Alpine 等）会自动选择 `linux-musl-*` 资产。
 
 ## 许可证
 

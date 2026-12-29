@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -127,6 +128,26 @@ func convertAIEvent(body map[string]any, botID string, botName string, now time.
 		}
 		segments = append(segments, seg)
 		textParts = append(textParts, "[图片]")
+	case "file":
+		file := asMap(body["file"])
+		url := getStr(file, "url")
+		name := getStr(file, "name", "file_name")
+		seg := Segment{Type: "file", Data: map[string]string{"url": url, "aeskey": getStr(file, "aeskey"), "name": name}}
+		if url != "" {
+			seg.Attach = &Attachment{URL: url, Name: name}
+		}
+		segments = append(segments, seg)
+		textParts = append(textParts, "[文件]")
+	case "voice":
+		v := asMap(body["voice"])
+		seg := Segment{Type: "voice", Data: map[string]string{"url": getStr(v, "url"), "aeskey": getStr(v, "aeskey"), "media_id": getStr(v, "media_id")}}
+		segments = append(segments, seg)
+		textParts = append(textParts, "[语音]")
+	case "video":
+		v := asMap(body["video"])
+		seg := Segment{Type: "video", Data: map[string]string{"url": getStr(v, "url"), "aeskey": getStr(v, "aeskey"), "media_id": getStr(v, "media_id"), "name": getStr(v, "name")}}
+		segments = append(segments, seg)
+		textParts = append(textParts, "[视频]")
 	case "mixed":
 		items, _ := asMap(body["mixed"])["msg_item"].([]any)
 		var imageSegs []Segment
@@ -158,24 +179,86 @@ func convertAIEvent(body map[string]any, botID string, botName string, now time.
 		segments = append(segments, imageSegs...)
 	case "event":
 		eventType := getStr(eventObj, "eventtype", "type")
+		if eventType == "" {
+			eventType = "event"
+		}
 		text := ""
-		if eventType == "template_card_event" {
+		data := map[string]string{"event": eventType}
+		switch strings.ToLower(eventType) {
+		case "template_card_event":
 			tc := asMap(eventObj["template_card_event"])
+			if len(tc) == 0 {
+				tc = asMap(body["template_card_event"])
+			}
 			key := getStr(tc, "event_key")
 			if key == "" {
 				key = getStr(eventObj, "event_key")
 			}
+			taskID := getStr(tc, "task_id")
+			if taskID == "" {
+				taskID = getStr(eventObj, "task_id")
+			}
+			cardType := getStr(tc, "card_type")
+			if cardType == "" {
+				cardType = getStr(eventObj, "card_type")
+			}
+			buttonKey := getStr(tc, "button_key", "selected_type")
+			if buttonKey == "" {
+				buttonKey = getStr(eventObj, "button_key", "selected_type")
+			}
+			payload := getStr(tc, "option_ids", "response_code")
+			data["event_key"] = key
+			data["task_id"] = taskID
+			data["card_type"] = cardType
+			data["button_key"] = buttonKey
 			if key != "" {
 				text = key
 			}
+			if cb, ok := decodeButtonCallback(key); ok {
+				data["callback_key"] = cb.Key
+				data["callback_value"] = cb.Value
+				if cb.Value != "" {
+					text = cb.Value
+				}
+			}
+			if payload != "" {
+				data["callback_value"] = payload
+			}
+		case "button_callback", "button_event", "click":
+			rawKey := getStr(eventObj, "button_key", "event_key")
+			if rawKey == "" {
+				rawKey = getStr(body, "button_key", "event_key")
+			}
+			if cb, ok := decodeButtonCallback(rawKey); ok {
+				data["callback_key"] = cb.Key
+				data["callback_value"] = cb.Value
+				if cb.Value != "" {
+					text = cb.Value
+				} else {
+					text = cb.Key
+				}
+			} else if rawKey != "" {
+				text = rawKey
+			}
+		case "welcome_msg", "enter_chat", "welcome":
+			wm := asMap(eventObj["welcome_msg"])
+			if len(wm) == 0 {
+				wm = asMap(body["welcome_msg"])
+			}
+			if content := getStr(asMap(wm["text"]), "content"); content != "" {
+				text = content
+			}
+			if text == "" {
+				text = "[" + eventType + "事件]"
+			}
 		}
 		if text == "" {
-			if eventType == "" {
-				eventType = "event"
-			}
 			text = "[" + eventType + "事件]"
 		}
-		segments = append(segments, Segment{Type: "text", Data: map[string]string{"text": text}})
+		if len(data) == 1 && data["event"] == "event" {
+			data = nil
+		}
+		segments = append(segments, Segment{Type: "text", Data: dataOrText(data, text)})
 		textParts = append(textParts, text)
 	default:
 		if msgType == "" {
@@ -202,7 +285,7 @@ func convertAIEvent(body map[string]any, botID string, botName string, now time.
 	} else if ts > 1_000_000_000_000 {
 		ts /= 1000
 	}
-	return &EventPayload{
+	ev := &EventPayload{
 		Kind:        "message",
 		Type:        "message." + messageType,
 		Adapter:     adapterName,
@@ -222,4 +305,81 @@ func convertAIEvent(body map[string]any, botID string, botName string, now time.
 		IsToMe:  true,
 		At:      ats,
 	}
+	if msgType == "event" {
+		ev.SubType = strings.ToLower(getStr(eventObj, "eventtype", "type"))
+	}
+	return ev
+}
+
+func dataOrText(data map[string]string, text string) map[string]string {
+	if len(data) == 0 {
+		return map[string]string{"text": text}
+	}
+	data["text"] = text
+	return data
+}
+
+// ButtonCallback is the decoded form of an encoded button callback key.
+type ButtonCallback struct {
+	Key   string
+	Value string
+}
+
+// decodeButtonCallback decodes AI Bot button callback keys. It accepts plain
+// keys, "button:" / "button_" prefixes, and base64/base64url encoded payloads
+// containing either JSON {"key","value"} or "key|value" / "key:value".
+func decodeButtonCallback(raw string) (ButtonCallback, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ButtonCallback{}, false
+	}
+	tryDecode := func(s string) (ButtonCallback, bool) {
+		for _, dec := range []func(string) ([]byte, error){
+			func(v string) ([]byte, error) { return base64.StdEncoding.DecodeString(padBase64(v)) },
+			func(v string) ([]byte, error) { return base64.RawURLEncoding.DecodeString(v) },
+			func(v string) ([]byte, error) { return base64.URLEncoding.DecodeString(v) },
+		} {
+			b, err := dec(s)
+			if err != nil || len(b) == 0 {
+				continue
+			}
+			var obj map[string]any
+			if json.Unmarshal(b, &obj) == nil {
+				key := getStr(obj, "key", "event_key", "button_key", "action")
+				value := getStr(obj, "value", "data", "payload")
+				if key == "" && value == "" {
+					continue
+				}
+				return ButtonCallback{Key: key, Value: value}, true
+			}
+			txt := string(b)
+			for _, sep := range []string{"|", ":", "="} {
+				if i := strings.Index(txt, sep); i > 0 {
+					return ButtonCallback{Key: strings.TrimSpace(txt[:i]), Value: strings.TrimSpace(txt[i+1:])}, true
+				}
+			}
+			return ButtonCallback{Key: txt}, true
+		}
+		return ButtonCallback{}, false
+	}
+	for _, prefix := range []string{"button:", "button_", "btn:"} {
+		if strings.HasPrefix(strings.ToLower(raw), prefix) {
+			rest := raw[len(prefix):]
+			if cb, ok := tryDecode(rest); ok {
+				return cb, true
+			}
+			return ButtonCallback{Key: rest}, true
+		}
+	}
+	if cb, ok := tryDecode(raw); ok {
+		return cb, true
+	}
+	return ButtonCallback{Key: raw}, true
+}
+
+func padBase64(s string) string {
+	if m := len(s) % 4; m != 0 {
+		return s + strings.Repeat("=", 4-m)
+	}
+	return s
 }

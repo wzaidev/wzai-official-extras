@@ -26,6 +26,8 @@ type InstanceConfig struct {
 	LegacyHeartbeat    int    `json:"kook_heartbeat_interval"`
 	HeartbeatTimeout   int    `json:"heartbeat_timeout"`
 	LegacyHBTimeout    int    `json:"kook_heartbeat_timeout"`
+	MaxUploadBytes     int64  `json:"max_upload_bytes"`
+	RoleCacheTTL       int    `json:"role_cache_ttl"`
 }
 
 type AdapterField struct {
@@ -54,6 +56,8 @@ func adapterSchema() AdapterSchema {
 			"max_reconnect_delay": 60,
 			"heartbeat_interval":  30,
 			"heartbeat_timeout":   6,
+			"max_upload_bytes":    10485760,
+			"role_cache_ttl":      300,
 		},
 		InstanceFields: []AdapterField{
 			{Key: "name", Label: "Instance name", Type: "text", Placeholder: "kook",
@@ -68,6 +72,10 @@ func adapterSchema() AdapterSchema {
 			{Key: "max_reconnect_delay", Label: "Max reconnect delay (s)", Type: "number", Default: 60},
 			{Key: "heartbeat_interval", Label: "Heartbeat interval (s)", Type: "number", Default: 30},
 			{Key: "heartbeat_timeout", Label: "Heartbeat timeout (s)", Type: "number", Default: 6},
+			{Key: "max_upload_bytes", Label: "Max upload size (bytes)", Type: "number", Default: 10485760,
+				Description: "Maximum bytes accepted for local/attachment media uploads via /api/v3/asset/create."},
+			{Key: "role_cache_ttl", Label: "Guild role cache TTL (s)", Type: "number", Default: 300,
+				Description: "Cache lifetime for GET /api/v3/guild/role/list lookups."},
 		},
 	}
 }
@@ -137,6 +145,12 @@ func normalizeInstance(c *InstanceConfig, index int) {
 	if c.HeartbeatTimeout <= 0 {
 		c.HeartbeatTimeout = 6
 	}
+	if c.MaxUploadBytes <= 0 {
+		c.MaxUploadBytes = 10 << 20
+	}
+	if c.RoleCacheTTL <= 0 {
+		c.RoleCacheTTL = 300
+	}
 	if strings.TrimSpace(c.APIBaseURL) == "" {
 		c.APIBaseURL = "https://www.kookapp.cn"
 	}
@@ -162,6 +176,9 @@ func validateInstance(c InstanceConfig, index int) error {
 	}
 	if c.HeartbeatInterval < 1 {
 		return fmt.Errorf("%s.heartbeat_interval must be >= 1", prefix)
+	}
+	if c.MaxUploadBytes < 1 || c.MaxUploadBytes > 64<<20 {
+		return fmt.Errorf("%s.max_upload_bytes must be between 1 and 67108864", prefix)
 	}
 	return nil
 }

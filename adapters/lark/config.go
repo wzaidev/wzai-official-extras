@@ -31,6 +31,55 @@ type InstanceConfig struct {
 	Path              string `json:"path"`
 	BotID             string `json:"bot_id"`
 	BotOpenID         string `json:"bot_open_id"`
+	ConnectionMode    string `json:"connection_mode"`
+	DownloadDir       string `json:"download_dir"`
+	AutoDownloadMedia *bool  `json:"auto_download_media"`
+	EnrichUserNames   *bool  `json:"enrich_user_names"`
+	UserCacheSeconds  int64  `json:"user_cache_seconds"`
+	MaxDownloadBytes  int64  `json:"max_download_bytes"`
+}
+
+func (c InstanceConfig) connectionMode() string {
+	v := strings.ToLower(strings.TrimSpace(c.ConnectionMode))
+	if v == "" {
+		return "webhook"
+	}
+	if v == "ws" {
+		return "socket"
+	}
+	return v
+}
+
+func (c InstanceConfig) webhookEnabled() bool {
+	m := c.connectionMode()
+	return m == "webhook" || m == "both"
+}
+
+func (c InstanceConfig) socketEnabled() bool {
+	m := c.connectionMode()
+	return m == "socket" || m == "both"
+}
+
+func (c InstanceConfig) autoDownloadMedia() bool {
+	return c.AutoDownloadMedia != nil && *c.AutoDownloadMedia
+}
+
+func (c InstanceConfig) enrichUserNames() bool {
+	return c.EnrichUserNames != nil && *c.EnrichUserNames
+}
+
+func (c InstanceConfig) userCacheSeconds() int64 {
+	if c.UserCacheSeconds > 0 {
+		return c.UserCacheSeconds
+	}
+	return 600
+}
+
+func (c InstanceConfig) maxDownloadBytes() int64 {
+	if c.MaxDownloadBytes > 0 {
+		return c.MaxDownloadBytes
+	}
+	return 10 << 20
 }
 
 func (c InstanceConfig) botID() string {
@@ -177,6 +226,28 @@ func normalizeInstance(c *InstanceConfig) {
 	c.Path = strings.TrimSpace(c.Path)
 	c.BotID = strings.TrimSpace(c.BotID)
 	c.BotOpenID = strings.TrimSpace(c.BotOpenID)
+	c.ConnectionMode = strings.ToLower(strings.TrimSpace(c.ConnectionMode))
+	if c.ConnectionMode == "ws" {
+		c.ConnectionMode = "socket"
+	}
+	if c.ConnectionMode == "" {
+		c.ConnectionMode = "webhook"
+	}
+	c.DownloadDir = strings.TrimSpace(c.DownloadDir)
+	if c.AutoDownloadMedia == nil {
+		v := false
+		c.AutoDownloadMedia = &v
+	}
+	if c.EnrichUserNames == nil {
+		v := false
+		c.EnrichUserNames = &v
+	}
+	if c.UserCacheSeconds == 0 {
+		c.UserCacheSeconds = 600
+	}
+	if c.MaxDownloadBytes == 0 {
+		c.MaxDownloadBytes = 10 << 20
+	}
 	if c.Domain == "" {
 		c.Domain = defaultLarkDomain
 	}
@@ -224,12 +295,28 @@ func validateInstance(c InstanceConfig, index int, seen, seenBot, seenAddr map[s
 	if c.Host == "" {
 		return fmt.Errorf("%s.host is required", prefix)
 	}
+	switch c.connectionMode() {
+	case "webhook", "socket", "both":
+	default:
+		return fmt.Errorf("%s.connection_mode must be webhook, socket, or both", prefix)
+	}
+	if c.MaxDownloadBytes < 0 || c.MaxDownloadBytes > 100<<20 {
+		return fmt.Errorf("%s.max_download_bytes must be between 0 and %d", prefix, 100<<20)
+	}
+	if c.UserCacheSeconds < 0 {
+		return fmt.Errorf("%s.user_cache_seconds must not be negative", prefix)
+	}
+	if c.DownloadDir != "" {
+		if strings.ContainsRune(c.DownloadDir, 0) {
+			return fmt.Errorf("%s.download_dir contains invalid character", prefix)
+		}
+	}
 	botID := c.botID()
 	if prev, ok := seenBot[botID]; ok {
 		return fmt.Errorf("%s.bot_id %q duplicates instances[%d]", prefix, botID, prev)
 	}
 	seenBot[botID] = index
-	if c.Port != 0 {
+	if c.Port != 0 && c.webhookEnabled() {
 		addr := c.listenAddr()
 		if prev, ok := seenAddr[addr]; ok {
 			return fmt.Errorf("%s listen address %q duplicates instances[%d]", prefix, addr, prev)
@@ -294,10 +381,15 @@ type AdapterSchema struct {
 func adapterSchema() AdapterSchema {
 	return AdapterSchema{
 		InstanceDefault: map[string]any{
-			"domain": defaultLarkDomain,
-			"host":   "0.0.0.0",
-			"port":   8080,
-			"path":   defaultLarkPath,
+			"domain":              defaultLarkDomain,
+			"host":                "0.0.0.0",
+			"port":                8080,
+			"path":                defaultLarkPath,
+			"connection_mode":     "webhook",
+			"auto_download_media": false,
+			"enrich_user_names":   false,
+			"user_cache_seconds":  600,
+			"max_download_bytes":  10 << 20,
 		},
 		InstanceFields: []AdapterField{
 			{Key: "name", Label: "Instance name", Type: "text", Required: true,
@@ -317,6 +409,16 @@ func adapterSchema() AdapterSchema {
 			{Key: "path", Label: "Callback path", Type: "text", Default: defaultLarkPath},
 			{Key: "bot_open_id", Label: "Bot open_id", Type: "text",
 				Description: "Optional; auto-detected via /open-apis/bot/v3/info after startup."},
+			{Key: "connection_mode", Label: "Connection mode", Type: "select", Default: "webhook", Options: []string{"webhook", "socket", "both"},
+				Description: "webhook, long-connection WebSocket (socket), or both."},
+			{Key: "download_dir", Label: "Media download directory", Type: "text",
+				Description: "Optional directory used to save inbound message resources."},
+			{Key: "auto_download_media", Label: "Auto download inbound media", Type: "switch", Default: false,
+				Description: "Download inbound image/file/audio/video resources; saves to download_dir when configured."},
+			{Key: "enrich_user_names", Label: "Enrich user names", Type: "switch", Default: false,
+				Description: "Look up sender nicknames via contact API (cached; falls back to open_id on failure)."},
+			{Key: "user_cache_seconds", Label: "User cache TTL (s)", Type: "number", Default: 600},
+			{Key: "max_download_bytes", Label: "Download size limit (bytes)", Type: "number", Default: 10 << 20},
 		},
 	}
 }

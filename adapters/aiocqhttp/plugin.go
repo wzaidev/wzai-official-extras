@@ -170,6 +170,9 @@ func (a *pluginAdapter) clientForBot(botID string) (*onebotSession, error) {
 	a.mu.Lock()
 	sessions := make([]*onebotSession, 0, len(a.sessions))
 	for s := range a.sessions {
+		if !s.canAPI {
+			continue
+		}
 		sessions = append(sessions, s)
 	}
 	runtimes := append([]*onebotRuntime(nil), a.runtimes...)
@@ -232,28 +235,45 @@ func toOnebotSegments(m *Message) []map[string]any {
 				qq = strings.TrimSpace(s.Data["name"])
 			}
 			data["qq"] = qq
-		case "image":
-			file := ""
-			if s.Attach != nil {
-				switch {
-				case s.Attach.URL != "":
-					file = s.Attach.URL
-				case s.Attach.File != "":
-					file = s.Attach.File
-				case len(s.Attach.Data) > 0:
-					file = "base64://" + base64.StdEncoding.EncodeToString(s.Attach.Data)
-				}
-			}
+		case "image", "record", "video", "file":
+			file := onebotOutboundFile(s)
 			if file == "" {
-				file = SegmentFile(s)
-			}
-			if file == "" {
+				out = append(out, map[string]any{"type": "text", "data": map[string]any{"text": "[" + s.Type + "]"}})
 				continue
 			}
-			data = map[string]any{"file": file}
-			if s.Attach != nil && s.Attach.Name != "" {
-				data["name"] = s.Attach.Name
+			segType := s.Type
+			if segType == "audio" {
+				segType = "record"
 			}
+			data = map[string]any{"file": file}
+			name := ""
+			if s.Attach != nil {
+				name = s.Attach.Name
+			}
+			if name == "" && s.Data != nil {
+				name = s.Data["name"]
+			}
+			if name != "" {
+				data["name"] = name
+			}
+		case "face":
+			id := strings.TrimSpace(s.Data["id"])
+			if id == "" {
+				id = strings.TrimSpace(s.Data["face_id"])
+			}
+			if id == "" {
+				continue
+			}
+			data = map[string]any{"id": id}
+		case "forward":
+			id := strings.TrimSpace(s.Data["id"])
+			if id == "" {
+				id = strings.TrimSpace(s.Data["forward_id"])
+			}
+			if id == "" {
+				continue
+			}
+			data = map[string]any{"id": id}
 		case "reply":
 			id := strings.TrimSpace(s.Data["id"])
 			if id == "" {
@@ -271,6 +291,90 @@ func toOnebotSegments(m *Message) []map[string]any {
 		out = append(out, map[string]any{"type": s.Type, "data": data})
 	}
 	return out
+}
+
+func onebotOutboundFile(s Segment) string {
+	file := ""
+	if s.Attach != nil {
+		switch {
+		case s.Attach.URL != "":
+			file = s.Attach.URL
+		case s.Attach.File != "":
+			file = s.Attach.File
+		case len(s.Attach.Data) > 0:
+			file = "base64://" + base64.StdEncoding.EncodeToString(s.Attach.Data)
+		}
+	}
+	if file == "" {
+		file = SegmentFile(s)
+	}
+	return strings.TrimSpace(file)
+}
+
+var cqTextEscaper = strings.NewReplacer("&", "&amp;", "[", "&#91;", "]", "&#93;")
+var cqParamEscaper = strings.NewReplacer("&", "&amp;", "[", "&#91;", "]", "&#93;", ",", "&#44;")
+
+func toOnebotCQMessage(m *Message) string {
+	var b strings.Builder
+	for _, s := range m.Segments {
+		switch s.Type {
+		case "text":
+			b.WriteString(cqTextEscaper.Replace(s.Data["text"]))
+		case "at":
+			qq := strings.TrimSpace(s.Data["qq"])
+			if qq == "" {
+				qq = strings.TrimSpace(s.Data["user_id"])
+			}
+			if qq == "" {
+				qq = strings.TrimSpace(s.Data["name"])
+			}
+			if qq != "" {
+				b.WriteString("[CQ:at,qq=" + cqParamEscaper.Replace(qq) + "]")
+			}
+		case "image", "record", "audio", "video", "file":
+			file := onebotOutboundFile(s)
+			tag := s.Type
+			if tag == "audio" {
+				tag = "record"
+			}
+			if file == "" {
+				b.WriteString("[" + tag + "]")
+				continue
+			}
+			b.WriteString("[CQ:" + tag + ",file=" + cqParamEscaper.Replace(file))
+			name := ""
+			if s.Attach != nil {
+				name = s.Attach.Name
+			}
+			if name == "" && s.Data != nil {
+				name = s.Data["name"]
+			}
+			if name != "" {
+				b.WriteString(",name=" + cqParamEscaper.Replace(name))
+			}
+			b.WriteString("]")
+		case "face":
+			id := nonEmpty(strings.TrimSpace(s.Data["id"]), strings.TrimSpace(s.Data["face_id"]))
+			if id != "" {
+				b.WriteString("[CQ:face,id=" + cqParamEscaper.Replace(id) + "]")
+			}
+		case "reply":
+			id := nonEmpty(strings.TrimSpace(s.Data["id"]), strings.TrimSpace(s.Data["message_id"]))
+			if id != "" {
+				b.WriteString("[CQ:reply,id=" + cqParamEscaper.Replace(id) + "]")
+			}
+		case "forward":
+			id := nonEmpty(strings.TrimSpace(s.Data["id"]), strings.TrimSpace(s.Data["forward_id"]))
+			if id != "" {
+				b.WriteString("[CQ:forward,id=" + cqParamEscaper.Replace(id) + "]")
+			}
+		default:
+			if s.Type != "" {
+				b.WriteString(cqTextEscaper.Replace("[" + s.Type + "]"))
+			}
+		}
+	}
+	return b.String()
 }
 
 func rawMessageID(data json.RawMessage) string {
@@ -311,7 +415,12 @@ func (a *pluginAdapter) Send(payload []byte) (*SentMessage, error) {
 		}
 	}
 	segments := toOnebotSegments(msg)
-	params := map[string]any{"message": segments}
+	params := map[string]any{}
+	if sess.runtime.cfg.MessageFormat == "string" {
+		params["message"] = toOnebotCQMessage(msg)
+	} else {
+		params["message"] = segments
+	}
 	var action string
 	switch targetType {
 	case "group":
@@ -400,6 +509,25 @@ func (a *pluginAdapter) API(payload []byte) (any, error) {
 			return nil, err
 		}
 		return map[string]any{"ok": true}, nil
+	case "get_group_member_info":
+		gid, err := parseOnebotNumericID(toStr(params["group_id"]), "group")
+		if err != nil {
+			return nil, err
+		}
+		uid, err := parseOnebotNumericID(toStr(params["user_id"]), "user")
+		if err != nil {
+			return nil, err
+		}
+		info, degraded, err := sess.runtime.groupMemberInfo(sess, strconv.FormatInt(gid, 10), strconv.FormatInt(uid, 10))
+		if err != nil {
+			return nil, err
+		}
+		if degraded {
+			info["degraded"] = true
+		} else {
+			info["degraded"] = false
+		}
+		return info, nil
 	default:
 		if action == "" {
 			return nil, errors.New("aiocqhttp: action is required")

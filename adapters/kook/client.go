@@ -37,6 +37,9 @@ type kookClient struct {
 	sessionID string
 	lastSN    int64
 
+	roleMu    sync.Mutex
+	roleCache map[string]kookRoleCacheEntry
+
 	stopOnce sync.Once
 	done     chan struct{}
 }
@@ -45,6 +48,7 @@ func newKookClient(cfg InstanceConfig) *kookClient {
 	return &kookClient{
 		cfg:        cfg,
 		httpClient: &http.Client{Timeout: 15 * time.Second},
+		roleCache:  map[string]kookRoleCacheEntry{},
 		done:       make(chan struct{}),
 	}
 }

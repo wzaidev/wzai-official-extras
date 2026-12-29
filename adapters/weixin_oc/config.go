@@ -78,17 +78,21 @@ func (i *IntVal) UnmarshalJSON(b []byte) error {
 }
 
 type InstanceConfig struct {
-	Name          Str               `json:"name"`
-	BaseURL       Str               `json:"base_url"`
-	Token         Str               `json:"token"`
-	AccountID     Str               `json:"account_id"`
-	CDNBaseURL    Str               `json:"cdn_base_url"`
-	SyncBuf       Str               `json:"sync_buf"`
-	ContextTokens map[string]string `json:"context_tokens"`
-	APITimeoutMS  IntVal            `json:"api_timeout_ms"`
-	LongPollMS    IntVal            `json:"long_poll_timeout_ms"`
-	Reconnect     *bool             `json:"reconnect"`
-	ReconnectSecs IntVal            `json:"reconnect_interval_seconds"`
+	Name                 Str               `json:"name"`
+	BaseURL              Str               `json:"base_url"`
+	Token                Str               `json:"token"`
+	AccountID            Str               `json:"account_id"`
+	CDNBaseURL           Str               `json:"cdn_base_url"`
+	SyncBuf              Str               `json:"sync_buf"`
+	ContextTokens        map[string]string `json:"context_tokens"`
+	APITimeoutMS         IntVal            `json:"api_timeout_ms"`
+	LongPollMS           IntVal            `json:"long_poll_timeout_ms"`
+	Reconnect            *bool             `json:"reconnect"`
+	ReconnectSecs        IntVal            `json:"reconnect_interval_seconds"`
+	StateFile            Str               `json:"state_file"`
+	MediaDir             Str               `json:"media_dir"`
+	DownloadInboundMedia bool              `json:"download_inbound_media"`
+	AllowedLoginHosts    []string          `json:"allowed_login_hosts"`
 }
 
 func (c InstanceConfig) reconnectEnabled() bool { return c.Reconnect == nil || *c.Reconnect }
@@ -220,6 +224,9 @@ func normalizeInstanceMap(m map[string]any) {
 	alias("weixin_oc_context_tokens", "context_tokens")
 	alias("weixin_oc_api_timeout_ms", "api_timeout_ms")
 	alias("weixin_oc_long_poll_timeout_ms", "long_poll_timeout_ms")
+	alias("weixin_oc_state_file", "state_file")
+	alias("weixin_oc_media_dir", "media_dir")
+	alias("weixin_oc_download_inbound_media", "download_inbound_media")
 }
 
 func validateInstance(c *InstanceConfig, index int, seen map[string]int) error {
@@ -230,6 +237,25 @@ func validateInstance(c *InstanceConfig, index int, seen map[string]int) error {
 	c.AccountID = Str(strings.TrimSpace(c.AccountID.String()))
 	c.CDNBaseURL = Str(strings.TrimRight(strings.TrimSpace(c.CDNBaseURL.String()), "/"))
 	c.SyncBuf = Str(strings.TrimSpace(c.SyncBuf.String()))
+	c.StateFile = Str(strings.TrimSpace(c.StateFile.String()))
+	c.MediaDir = Str(strings.TrimSpace(c.MediaDir.String()))
+	if strings.ContainsRune(c.StateFile.String(), '\x00') {
+		return fmt.Errorf("%s.state_file contains NUL", prefix)
+	}
+	if strings.ContainsRune(c.MediaDir.String(), '\x00') {
+		return fmt.Errorf("%s.media_dir contains NUL", prefix)
+	}
+	if len(c.AllowedLoginHosts) > 0 {
+		hosts := make([]string, 0, len(c.AllowedLoginHosts))
+		for _, h := range c.AllowedLoginHosts {
+			h = strings.ToLower(strings.TrimSpace(h))
+			if h == "" || strings.ContainsAny(h, "/\\ \t\r\n") {
+				return fmt.Errorf("%s.allowed_login_hosts contains an invalid host", prefix)
+			}
+			hosts = append(hosts, h)
+		}
+		c.AllowedLoginHosts = hosts
+	}
 	if c.Name == "" {
 		return fmt.Errorf("%s.name is required", prefix)
 	}
@@ -335,6 +361,15 @@ func adapterSchema() AdapterSchema {
 			{Key: "long_poll_timeout_ms", Label: "Long-poll timeout (ms)", Type: "number", Default: defaultLongPollMS},
 			{Key: "reconnect", Label: "Reconnect", Type: "switch", Default: true},
 			{Key: "reconnect_interval_seconds", Label: "Reconnect interval (s)", Type: "number", Default: defaultReconnectSecond},
+			{Key: "state_file", Label: "State file (optional)", Type: "text",
+				Placeholder: "data/weixin_oc/weixin-main/state.json",
+				Description: "Persist sync_buf and context tokens atomically with 0600 permissions."},
+			{Key: "media_dir", Label: "Inbound media dir (optional)", Type: "text",
+				Description: "Directory to save decrypted inbound media (files written with 0600 permissions)."},
+			{Key: "download_inbound_media", Label: "Download inbound media", Type: "switch", Default: false,
+				Description: "Download and decrypt iLink CDN media into attachment bytes (and media_dir if set)."},
+			{Key: "allowed_login_hosts", Label: "Allowed login redirect hosts (optional)", Type: "textarea",
+				Description: "Comma-separated extra hosts accepted in get_qrcode_status base_url/redirect_host."},
 		},
 	}
 }

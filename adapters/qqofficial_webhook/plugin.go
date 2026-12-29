@@ -48,7 +48,7 @@ func newWebhookInstance(cfg InstanceConfig, owner *pluginAdapter) *webhookInstan
 	return &webhookInstance{
 		cfg:      cfg,
 		botID:    cfg.botID(),
-		client:   newQQClient(InstanceConfig{Name: cfg.Name, AppID: cfg.AppID, AppSecret: cfg.AppSecret, Sandbox: cfg.Sandbox, BotID: cfg.BotID}),
+		client:   newQQClient(InstanceConfig{Name: cfg.Name, AppID: cfg.AppID, AppSecret: cfg.AppSecret, Sandbox: cfg.Sandbox, BotID: cfg.BotID, MediaMaxBytes: cfg.MediaMaxBytes, ProfileCacheSeconds: cfg.ProfileCacheSeconds}),
 		owner:    owner,
 		nickname: cfg.botID(),
 		seen:     map[string]time.Time{},
@@ -295,6 +295,10 @@ func (a *pluginAdapter) API(payload []byte) (any, error) {
 		return nil, err
 	}
 	online, nickname, selfID := in.status()
+	params := map[string]any{}
+	if len(req.Params) > 0 && strings.TrimSpace(string(req.Params)) != "null" {
+		_ = json.Unmarshal(req.Params, &params)
+	}
 	switch strings.ToLower(strings.TrimSpace(req.Action)) {
 	case "get_status":
 		return map[string]any{
@@ -315,6 +319,48 @@ func (a *pluginAdapter) API(payload []byte) (any, error) {
 			"app_id":   in.cfg.AppID,
 			"online":   online,
 		}, nil
+	case "get_user_info", "get_user_profile":
+		userID := firstNonEmpty(strParam(params, "user_id"), strParam(params, "openid"), strParam(params, "open_id"), strParam(params, "id"))
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		profile, err := in.client.getUserProfile(ctx, userID, boolParam(params, "force"))
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"user_id":  firstNonEmpty(profile.ID, userID),
+			"nickname": profile.Nickname,
+			"role":     profile.Role,
+			"avatar":   profile.Avatar,
+		}, nil
+	case "download_attachment", "download_media":
+		rawURL := firstNonEmpty(strParam(params, "url"), strParam(params, "file_url"))
+		if rawURL == "" {
+			return nil, errors.New("qqofficial_webhook: download_attachment requires params.url")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		raw, mime, err := in.client.downloadURLBytes(ctx, rawURL, in.cfg.mediaMaxBytes())
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"url":    rawURL,
+			"size":   len(raw),
+			"mime":   firstNonEmpty(mime, strParam(params, "mime")),
+			"name":   mediaNameFromURL(rawURL),
+			"base64": encodeBase64(raw),
+		}, nil
+	case "respond_interaction", "interaction_response":
+		interactionID := firstNonEmpty(strParam(params, "interaction_id"), strParam(params, "id"))
+		data, _ := params["data"].(map[string]any)
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		res, err := in.client.respondInteraction(ctx, interactionID, data)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "interaction_id": interactionID, "response": res}, nil
 	case "delete_msg":
 		return nil, errors.New("qqofficial_webhook: delete_msg is not supported by the QQ official API")
 	default:

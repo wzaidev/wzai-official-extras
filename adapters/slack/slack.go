@@ -215,8 +215,14 @@ func (s *slackConn) runSocket(ctx context.Context) error {
 			payload := asMap(frame["payload"])
 			event := asMap(payload["event"])
 			s.handleSlackEvent(ctx, event)
+		case "interactive":
+			payload := asMap(frame["payload"])
+			s.handleInteractive(ctx, payload)
+		case "slash_commands":
+			payload := asMap(frame["payload"])
+			s.handleSlashCommand(ctx, payload)
 		default:
-			// interactive / slash_commands are acknowledged but not handled.
+			// Unknown envelope types are acknowledged only.
 		}
 	}
 }
@@ -272,6 +278,17 @@ func (s *slackConn) handleWebhookHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		p := form.Get("payload")
 		if p == "" {
+			if form.Get("command") != "" {
+				cmdPayload := map[string]any{}
+				for k, vals := range form {
+					if len(vals) > 0 {
+						cmdPayload[k] = vals[0]
+					}
+				}
+				go s.handleSlashCommand(context.Background(), cmdPayload)
+				w.WriteHeader(http.StatusOK)
+				return
+			}
 			http.Error(w, "missing payload", http.StatusBadRequest)
 			return
 		}
@@ -290,12 +307,136 @@ func (s *slackConn) handleWebhookHTTP(w http.ResponseWriter, r *http.Request) {
 		event := asMap(data["event"])
 		go s.handleSlackEvent(context.Background(), event)
 		w.WriteHeader(http.StatusOK)
-	case "block_actions":
-		// Acknowledge interactive callbacks; not handled.
+	case "block_actions", "view_submission":
+		payload := data
+		go s.handleInteractive(context.Background(), payload)
+		w.WriteHeader(http.StatusOK)
+	case "slash_commands":
+		go s.handleSlashCommand(context.Background(), data)
 		w.WriteHeader(http.StatusOK)
 	default:
 		w.WriteHeader(http.StatusOK)
 	}
+}
+
+func (s *slackConn) handleInteractive(ctx context.Context, payload map[string]any) {
+	if len(payload) == 0 {
+		return
+	}
+	pType := toStr(payload["type"])
+	if pType == "" {
+		pType = "block_actions"
+	}
+	user := asMap(payload["user"])
+	userID := firstNonEmpty(toStr(user["id"]), toStr(user["username"]))
+	channel := asMap(payload["channel"])
+	channelID := toStr(channel["id"])
+	message := asMap(payload["message"])
+	nickname := userID
+	if userID != "" {
+		nickname = s.lookupUserName(ctx, userID)
+	}
+	messageType := "private"
+	if channelID != "" {
+		messageType = "group"
+	}
+	ev := &EventPayload{
+		Kind:        "notice",
+		Type:        "notice." + pType,
+		Adapter:     adapterName,
+		BotID:       s.selfID(),
+		Time:        time.Now().Unix(),
+		MessageType: messageType,
+		UserID:      userID,
+		GroupID:     channelID,
+		MessageID:   toStr(message["ts"]),
+		Sender:      SenderInfo{UserID: userID, Nickname: nickname, Card: nickname},
+		NoticeType:  pType,
+		OperatorID:  userID,
+	}
+	switch pType {
+	case "view_submission":
+		view := asMap(payload["view"])
+		callbackID := toStr(view["callback_id"])
+		ev.Text = callbackID
+		ev.Comment = callbackID
+		if vid := toStr(view["id"]); vid != "" {
+			ev.MessageID = vid
+		}
+	default: // block_actions
+		var values []string
+		actionID := ""
+		blockID := ""
+		if actions, ok := payload["actions"].([]any); ok {
+			for _, raw := range actions {
+				am := asMap(raw)
+				if actionID == "" {
+					actionID = toStr(am["action_id"])
+				}
+				if blockID == "" {
+					blockID = toStr(am["block_id"])
+				}
+				val := ""
+				if selected := asMap(am["selected_option"]); len(selected) > 0 {
+					val = firstNonEmpty(toStr(selected["value"]), toStr(selected["text"]))
+				}
+				if val == "" {
+					if selected, ok := am["selected_options"].([]any); ok && len(selected) > 0 {
+						val = toStr(asMap(selected[0])["value"])
+					}
+				}
+				if val == "" {
+					if date, ok := am["selected_date"].(string); ok {
+						val = date
+					}
+				}
+				if val == "" {
+					val = firstNonEmpty(toStr(am["value"]), toStr(am["action_id"]))
+				}
+				if val != "" {
+					values = append(values, val)
+				}
+			}
+		}
+		ev.Text = strings.Join(values, ",")
+		ev.Comment = actionID
+		ev.Flag = blockID
+	}
+	s.a.emitEvent(ev)
+}
+
+func (s *slackConn) handleSlashCommand(ctx context.Context, payload map[string]any) {
+	if len(payload) == 0 {
+		return
+	}
+	cmd := toStr(payload["command"])
+	text := toStr(payload["text"])
+	userID := toStr(payload["user_id"])
+	channelID := toStr(payload["channel_id"])
+	nickname := userID
+	if userID != "" {
+		nickname = s.lookupUserName(ctx, userID)
+	}
+	messageType := "private"
+	if channelID != "" {
+		messageType = "group"
+	}
+	fullText := strings.TrimSpace(strings.TrimSpace(cmd) + " " + text)
+	s.a.emitEvent(&EventPayload{
+		Kind:        "notice",
+		Type:        "notice.slash_command",
+		Adapter:     adapterName,
+		BotID:       s.selfID(),
+		Time:        time.Now().Unix(),
+		MessageType: messageType,
+		UserID:      userID,
+		GroupID:     channelID,
+		Text:        fullText,
+		Sender:      SenderInfo{UserID: userID, Nickname: nickname, Card: nickname},
+		NoticeType:  "slash_command",
+		OperatorID:  userID,
+		Comment:     strings.TrimPrefix(cmd, "/"),
+	})
 }
 
 func verifySlackSignature(secret, timestamp string, body []byte, signature string) bool {
@@ -311,28 +452,146 @@ type slackUserInfo struct {
 }
 
 func (s *slackConn) lookupUserName(ctx context.Context, userID string) string {
+	name, _ := s.lookupUser(ctx, userID)
+	return name
+}
+
+func (s *slackConn) lookupUser(ctx context.Context, userID string) (string, string) {
 	s.mu.Lock()
 	if e, ok := s.userCache[userID]; ok && time.Now().Before(e.expires) {
 		name := e.value["name"]
+		role := firstNonEmpty(e.value["role"], "member")
 		s.mu.Unlock()
-		return name
+		return name, role
 	}
 	s.mu.Unlock()
 	name := userID
+	role := "member"
 	callCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	if out, err := s.slackCall(callCtx, "users.info", s.cfg.BotToken, map[string]any{"user": userID}); err == nil {
 		user := asMap(out["user"])
 		profile := asMap(user["profile"])
 		name = firstNonEmpty(toStr(user["real_name"]), toStr(user["name"]), toStr(profile["display_name"]), userID)
+		if b, ok := user["is_primary_owner"].(bool); ok && b {
+			role = "owner"
+		} else if b, ok := user["is_owner"].(bool); ok && b {
+			role = "owner"
+		} else if b, ok := user["is_admin"].(bool); ok && b {
+			role = "admin"
+		}
 	}
 	s.mu.Lock()
 	if len(s.userCache) > 2048 {
 		s.userCache = map[string]slackCacheEntry{}
 	}
-	s.userCache[userID] = slackCacheEntry{value: map[string]string{"name": name}, expires: time.Now().Add(5 * time.Minute)}
+	s.userCache[userID] = slackCacheEntry{value: map[string]string{"name": name, "role": role}, expires: time.Now().Add(5 * time.Minute)}
 	s.mu.Unlock()
-	return name
+	return name, role
+}
+
+func slackBlocksText(blocks []any) string {
+	var lines []string
+	for _, raw := range blocks {
+		m := asMap(raw)
+		switch toStr(m["type"]) {
+		case "rich_text":
+			if text := slackRichElements(m["elements"]); strings.TrimSpace(text) != "" {
+				lines = append(lines, strings.TrimSpace(text))
+			}
+		case "section":
+			if textObj := asMap(m["text"]); len(textObj) > 0 {
+				lines = append(lines, toStr(textObj["text"]))
+			} else if txt := toStr(m["text"]); txt != "" {
+				lines = append(lines, txt)
+			}
+			if fields, ok := m["fields"].([]any); ok {
+				for _, f := range fields {
+					if txt := toStr(asMap(f)["text"]); txt != "" {
+						lines = append(lines, txt)
+					}
+				}
+			}
+		case "header", "markdown":
+			if textObj := asMap(m["text"]); len(textObj) > 0 {
+				lines = append(lines, toStr(textObj["text"]))
+			} else if txt := toStr(m["text"]); txt != "" {
+				lines = append(lines, txt)
+			}
+		case "context":
+			if elems, ok := m["elements"].([]any); ok {
+				for _, e := range elems {
+					em := asMap(e)
+					if txt := firstNonEmpty(toStr(em["text"]), toStr(asMap(em["text"])["text"])); txt != "" {
+						lines = append(lines, txt)
+					}
+				}
+			}
+		case "image":
+			if alt := toStr(m["alt_text"]); alt != "" {
+				lines = append(lines, "[image: "+alt+"]")
+			}
+		}
+	}
+	var out []string
+	for _, l := range lines {
+		if strings.TrimSpace(l) != "" {
+			out = append(out, l)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+func slackRichElements(raw any) string {
+	elements, ok := raw.([]any)
+	if !ok {
+		return ""
+	}
+	return slackRichInline(elements)
+}
+
+func slackRichInline(elements []any) string {
+	var b strings.Builder
+	for _, raw := range elements {
+		e := asMap(raw)
+		switch toStr(e["type"]) {
+		case "text":
+			b.WriteString(toStr(e["text"]))
+		case "user":
+			b.WriteString("<@" + toStr(e["user_id"]) + ">")
+		case "channel":
+			b.WriteString("<#" + toStr(e["channel_id"]) + ">")
+		case "link":
+			if txt := toStr(e["text"]); txt != "" {
+				b.WriteString(txt)
+			} else {
+				b.WriteString(toStr(e["url"]))
+			}
+		case "emoji":
+			b.WriteString(":" + toStr(e["name"]) + ":")
+		case "usergroup":
+			b.WriteString("<!subteam^" + toStr(e["usergroup_id"]) + ">")
+		case "broadcast":
+			b.WriteString("<!" + toStr(e["range"]) + ">")
+		case "rich_text_section", "rich_text_preformatted", "rich_text_quote":
+			b.WriteString(slackRichElements(e["elements"]))
+		case "rich_text_list":
+			if items, ok := e["elements"].([]any); ok {
+				for _, item := range items {
+					line := slackRichInline([]any{item})
+					if line != "" {
+						b.WriteString("\n- ")
+						b.WriteString(line)
+					}
+				}
+			}
+		default:
+			if txt := toStr(e["text"]); txt != "" {
+				b.WriteString(txt)
+			}
+		}
+	}
+	return b.String()
 }
 
 func (s *slackConn) lookupChannel(ctx context.Context, channelID string) (isIM bool, name string) {
@@ -417,13 +676,16 @@ func (s *slackConn) convertMessage(ctx context.Context, event map[string]any) *E
 		messageType = "private"
 		groupID = ""
 	}
-	nickname := s.lookupUserName(ctx, userID)
+	nickname, role := s.lookupUser(ctx, userID)
 	sender := SenderInfo{UserID: userID, Nickname: nickname, Card: nickname}
 	if messageType == "group" {
-		sender.Role = "member"
+		sender.Role = role
 	}
 
 	rawText := toStr(event["text"])
+	if blocks, ok := event["blocks"].([]any); ok && len(blocks) > 0 && strings.TrimSpace(rawText) == "" {
+		rawText = slackBlocksText(blocks)
+	}
 	type mentionSpan struct {
 		start, end int
 		id         string
@@ -471,15 +733,18 @@ func (s *slackConn) convertMessage(ctx context.Context, event map[string]any) *E
 		for _, f := range files {
 			fm := asMap(f)
 			mime := toStr(fm["mimetype"])
+			fileURL := firstNonEmpty(toStr(fm["url_private_download"]), toStr(fm["url_private"]))
+			name := toStr(fm["name"])
+			id := toStr(fm["id"])
+			segType := "file"
 			if strings.HasPrefix(strings.ToLower(mime), "image/") {
-				fileURL := firstNonEmpty(toStr(fm["url_private_download"]), toStr(fm["url_private"]))
-				name := toStr(fm["name"])
-				segs = append(segs, Segment{
-					Type:   "image",
-					Data:   map[string]string{"url": fileURL, "name": name, "id": toStr(fm["id"])},
-					Attach: &Attachment{ID: toStr(fm["id"]), URL: fileURL, Name: name, Mime: mime},
-				})
+				segType = "image"
 			}
+			segs = append(segs, Segment{
+				Type:   segType,
+				Data:   map[string]string{"url": fileURL, "name": name, "id": id, "mime": mime},
+				Attach: &Attachment{ID: id, URL: fileURL, Name: name, Mime: mime},
+			})
 		}
 	}
 
@@ -521,8 +786,9 @@ func unescapeSlack(s string) string {
 }
 
 type slackUpload struct {
-	data []byte
-	name string
+	data    []byte
+	name    string
+	isImage bool
 }
 
 func (s *slackConn) send(ctx context.Context, target MessageTarget, m *Message) (*SentMessage, error) {
@@ -553,7 +819,7 @@ func (s *slackConn) send(ctx context.Context, target MessageTarget, m *Message) 
 			if threadTS == "" {
 				threadTS = firstNonEmpty(seg.Data["thread_ts"], seg.Data["id"], seg.Data["message_id"], seg.Data["seq"])
 			}
-		case "image":
+		case "image", "file", "document", "video", "audio", "record":
 			up, err := s.loadImage(ctx, seg)
 			if err != nil {
 				return nil, err
@@ -568,21 +834,30 @@ func (s *slackConn) send(ctx context.Context, target MessageTarget, m *Message) 
 		return nil, errors.New("slack: no sendable segments")
 	}
 	var blocks []map[string]any
+	var names []string
 	for _, up := range uploads {
-		fileID, err := s.uploadFile(ctx, up)
+		fileID, err := s.uploadFile(ctx, up, channelID, threadTS)
 		if err != nil {
 			return nil, err
 		}
-		blocks = append(blocks, map[string]any{
-			"type":       "image",
-			"slack_file": map[string]any{"id": fileID},
-			"alt_text":   firstNonEmpty(up.name, "image"),
-		})
+		if up.isImage {
+			blocks = append(blocks, map[string]any{
+				"type":       "image",
+				"slack_file": map[string]any{"id": fileID},
+				"alt_text":   firstNonEmpty(up.name, "image"),
+			})
+		} else if up.name != "" {
+			names = append(names, up.name)
+		}
 	}
 	params := map[string]any{"channel": channelID}
 	fallback := text
 	if fallback == "" {
-		fallback = firstNonEmpty(uploads[0].name, "image")
+		if len(names) > 0 {
+			fallback = strings.Join(names, ", ")
+		} else {
+			fallback = firstNonEmpty(uploads[0].name, "image")
+		}
 	}
 	params["text"] = fallback
 	if len(blocks) > 0 {
@@ -599,14 +874,19 @@ func (s *slackConn) send(ctx context.Context, target MessageTarget, m *Message) 
 }
 
 func (s *slackConn) loadImage(ctx context.Context, seg Segment) (slackUpload, error) {
+	isImage := seg.Type == "image" || seg.Type == "sticker"
+	defaultName := "file"
+	if isImage {
+		defaultName = "image.png"
+	}
 	name := firstNonEmpty(seg.Data["name"], seg.Data["file"])
 	if seg.Attach != nil {
 		name = firstNonEmpty(name, seg.Attach.Name)
 		if len(seg.Attach.Data) > 0 {
 			if name == "" {
-				name = "image.png"
+				name = defaultName
 			}
-			return slackUpload{data: seg.Attach.Data, name: name}, nil
+			return slackUpload{data: seg.Attach.Data, name: name, isImage: isImage}, nil
 		}
 	}
 	ref := firstNonEmpty(seg.Data["url"], seg.Data["file"])
@@ -614,10 +894,10 @@ func (s *slackConn) loadImage(ctx context.Context, seg Segment) (slackUpload, er
 		ref = firstNonEmpty(ref, seg.Attach.URL, seg.Attach.File)
 	}
 	if ref == "" {
-		return slackUpload{}, errors.New("slack: image segment has no url or bytes")
+		return slackUpload{}, fmt.Errorf("slack: %s segment has no url or bytes", seg.Type)
 	}
 	if !strings.HasPrefix(strings.ToLower(ref), "http://") && !strings.HasPrefix(strings.ToLower(ref), "https://") {
-		return slackUpload{}, errors.New("slack: image file paths are not supported, use URL or bytes")
+		return slackUpload{}, fmt.Errorf("slack: %s file paths are not supported, use URL or bytes", seg.Type)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ref, nil)
 	if err != nil {
@@ -643,14 +923,14 @@ func (s *slackConn) loadImage(ctx context.Context, seg Segment) (slackUpload, er
 		return slackUpload{}, errors.New("slack: fetched empty image")
 	}
 	if name == "" {
-		name = "image.png"
+		name = defaultName
 	}
-	return slackUpload{data: data, name: name}, nil
+	return slackUpload{data: data, name: name, isImage: isImage}, nil
 }
 
 // uploadFile uses Slack's external upload flow:
 // files.getUploadURLExternal -> PUT bytes -> files.completeUploadExternal.
-func (s *slackConn) uploadFile(ctx context.Context, up slackUpload) (string, error) {
+func (s *slackConn) uploadFile(ctx context.Context, up slackUpload, channelID, threadTS string) (string, error) {
 	out, err := s.slackCall(ctx, "files.getUploadURLExternal", s.cfg.BotToken, map[string]any{
 		"filename": up.name,
 		"length":   len(up.data),
@@ -677,9 +957,16 @@ func (s *slackConn) uploadFile(ctx context.Context, up slackUpload) (string, err
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", fmt.Errorf("slack: upload bytes HTTP %d", resp.StatusCode)
 	}
-	if _, err := s.slackCall(ctx, "files.completeUploadExternal", s.cfg.BotToken, map[string]any{
+	completeParams := map[string]any{
 		"files": []map[string]any{{"id": fileID, "title": up.name}},
-	}); err != nil {
+	}
+	if channelID != "" {
+		completeParams["channel_id"] = channelID
+	}
+	if threadTS != "" {
+		completeParams["thread_ts"] = threadTS
+	}
+	if _, err := s.slackCall(ctx, "files.completeUploadExternal", s.cfg.BotToken, completeParams); err != nil {
 		return "", fmt.Errorf("slack: files.completeUploadExternal failed: %w", err)
 	}
 	return fileID, nil

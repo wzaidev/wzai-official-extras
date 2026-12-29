@@ -129,6 +129,15 @@ func convertWeixinOCEvent(cfg InstanceConfig, msg map[string]any, now time.Time)
 	if cfg.AccountID != "" && fromUser == cfg.AccountID.String() {
 		return nil
 	}
+	messageType := "private"
+	groupID := ""
+	if strings.EqualFold(getStr(msg, "chattype", "chat_type"), "group") {
+		messageType = "group"
+	}
+	if gid := strings.TrimSpace(getStr(msg, "group_id", "chat_id", "room_id")); gid != "" {
+		groupID = gid
+		messageType = "group"
+	}
 	items, _ := msg["item_list"].([]any)
 	segments := make([]Segment, 0, len(items)+1)
 	textParts := make([]string, 0, len(items))
@@ -186,6 +195,7 @@ func convertWeixinOCEvent(cfg InstanceConfig, msg map[string]any, now time.Time)
 			}}
 			if encrypted != "" {
 				seg.Data["url"] = buildCDNDownloadURL(cfg.CDNBaseURL.String(), encrypted)
+				seg.Attach = &Attachment{URL: seg.Data["url"], Name: "image"}
 			}
 			segments = append(segments, seg)
 			textParts = append(textParts, "[图片]")
@@ -196,17 +206,25 @@ func convertWeixinOCEvent(cfg InstanceConfig, msg map[string]any, now time.Time)
 				label = "[语音]"
 			}
 			textParts = append(textParts, label)
-			segments = append(segments, Segment{Type: "text", Data: map[string]string{"text": label, "kind": "voice"}})
+			seg := mediaSegment(cfg, "voice", asMap(voiceItem["media"]), getStr(voiceItem, "aeskey"), "")
+			seg.Data["text"] = label
+			seg.Data["kind"] = "voice"
+			segments = append(segments, seg)
 		case 4:
 			fileItem := asMap(item["file_item"])
 			name := strings.TrimSpace(getStr(fileItem, "file_name"))
 			label := "[文件]"
 			textParts = append(textParts, label)
-			segments = append(segments, Segment{Type: "text", Data: map[string]string{"text": label, "name": name}})
+			seg := mediaSegment(cfg, "file", asMap(fileItem["media"]), getStr(fileItem, "aeskey"), name)
+			seg.Data["name"] = name
+			seg.Data["len"] = getStr(fileItem, "len", "size")
+			segments = append(segments, seg)
 		case 5:
 			label := "[视频]"
 			textParts = append(textParts, label)
-			segments = append(segments, Segment{Type: "text", Data: map[string]string{"text": label, "kind": "video"}})
+			seg := mediaSegment(cfg, "video", asMap(item["video_item"]), getStr(item, "aeskey"), "")
+			seg.Data["kind"] = "video"
+			segments = append(segments, seg)
 		}
 	}
 
@@ -230,11 +248,12 @@ func convertWeixinOCEvent(cfg InstanceConfig, msg map[string]any, now time.Time)
 	}
 	return &EventPayload{
 		Kind:        "message",
-		Type:        "message.private",
+		Type:        "message." + messageType,
 		Adapter:     adapterName,
 		BotID:       cfg.Name.String(),
 		Time:        ts,
-		MessageType: "private",
+		MessageType: messageType,
+		GroupID:     groupID,
 		UserID:      fromUser,
 		MessageID:   messageID,
 		Text:        text,
@@ -246,4 +265,26 @@ func convertWeixinOCEvent(cfg InstanceConfig, msg map[string]any, now time.Time)
 		Message: &Message{Segments: segments, Raw: rawText},
 		QuoteID: quoteID,
 	}
+}
+
+func mediaSegment(cfg InstanceConfig, segType string, media map[string]any, itemAESKey, name string) Segment {
+	encrypted := strings.TrimSpace(getStr(media, "encrypt_query_param"))
+	aesKeyValue := strings.TrimSpace(getStr(media, "aes_key"))
+	if h := strings.TrimSpace(itemAESKey); h != "" {
+		if keyBytes, err := hex.DecodeString(h); err == nil && len(keyBytes) == 16 {
+			aesKeyValue = base64.StdEncoding.EncodeToString(keyBytes)
+		}
+	}
+	data := map[string]string{
+		"encrypt_query_param": encrypted,
+		"aes_key":             aesKeyValue,
+		"downloaded":          "false",
+	}
+	var att *Attachment
+	if encrypted != "" {
+		url := buildCDNDownloadURL(cfg.CDNBaseURL.String(), encrypted)
+		data["url"] = url
+		att = &Attachment{URL: url, Name: name}
+	}
+	return Segment{Type: segType, Data: data, Attach: att}
 }

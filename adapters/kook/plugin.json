@@ -2,12 +2,24 @@
   "id": "kook",
   "name": "KOOK",
   "description": "KOOK OpenAPI + Gateway WebSocket adapter: receives channel/direct messages over the KOOK gateway and sends messages through the KOOK REST API. Ported from AstrBot kook.",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "kind": "adapter",
   "license": "AGPL-3.0-or-later",
   "author": "wzaidev",
-  "permissions": ["adapter", "events", "log", "send_message", "network"],
-  "tags": ["kook", "websocket", "openapi", "adapter", "astrbot-port"],
+  "permissions": [
+    "adapter",
+    "events",
+    "log",
+    "send_message",
+    "network"
+  ],
+  "tags": [
+    "kook",
+    "websocket",
+    "openapi",
+    "adapter",
+    "astrbot-port"
+  ],
   "homepage": "https://github.com/wzaidev/wzai-official-extras/tree/main/adapters/kook",
   "build": {
     "package": ".",
@@ -16,14 +28,71 @@
   "schema": {
     "adapter_fields": [],
     "instance_fields": [
-      {"key": "name", "label": "Instance name", "type": "text", "placeholder": "kook", "description": "Unique instance name; also used as bot_id fallback."},
-      {"key": "token", "label": "Bot token", "type": "secret", "required": true, "description": "KOOK bot token (sent as Authorization: Bot <token>)."},
-      {"key": "api_base_url", "label": "API base URL", "type": "text", "default": "https://www.kookapp.cn", "description": "KOOK OpenAPI base URL."},
-      {"key": "gateway_url", "label": "Gateway URL override", "type": "text", "description": "Optional fixed WebSocket gateway URL; normally discovered via /gateway/index."},
-      {"key": "reconnect_delay", "label": "Reconnect delay (s)", "type": "number", "default": 1},
-      {"key": "max_reconnect_delay", "label": "Max reconnect delay (s)", "type": "number", "default": 60},
-      {"key": "heartbeat_interval", "label": "Heartbeat interval (s)", "type": "number", "default": 30},
-      {"key": "heartbeat_timeout", "label": "Heartbeat timeout (s)", "type": "number", "default": 6}
+      {
+        "key": "name",
+        "label": "Instance name",
+        "type": "text",
+        "placeholder": "kook",
+        "description": "Unique instance name; also used as bot_id fallback."
+      },
+      {
+        "key": "token",
+        "label": "Bot token",
+        "type": "secret",
+        "required": true,
+        "description": "KOOK bot token (sent as Authorization: Bot <token>)."
+      },
+      {
+        "key": "api_base_url",
+        "label": "API base URL",
+        "type": "text",
+        "default": "https://www.kookapp.cn",
+        "description": "KOOK OpenAPI base URL."
+      },
+      {
+        "key": "gateway_url",
+        "label": "Gateway URL override",
+        "type": "text",
+        "description": "Optional fixed WebSocket gateway URL; normally discovered via /gateway/index."
+      },
+      {
+        "key": "reconnect_delay",
+        "label": "Reconnect delay (s)",
+        "type": "number",
+        "default": 1
+      },
+      {
+        "key": "max_reconnect_delay",
+        "label": "Max reconnect delay (s)",
+        "type": "number",
+        "default": 60
+      },
+      {
+        "key": "heartbeat_interval",
+        "label": "Heartbeat interval (s)",
+        "type": "number",
+        "default": 30
+      },
+      {
+        "key": "heartbeat_timeout",
+        "label": "Heartbeat timeout (s)",
+        "type": "number",
+        "default": 6
+      },
+      {
+        "key": "max_upload_bytes",
+        "label": "Max upload size (bytes)",
+        "type": "number",
+        "default": 10485760,
+        "description": "Maximum bytes accepted for local/attachment media uploads via /api/v3/asset/create."
+      },
+      {
+        "key": "role_cache_ttl",
+        "label": "Guild role cache TTL (s)",
+        "type": "number",
+        "default": 300,
+        "description": "Cache lifetime for GET /api/v3/guild/role/list lookups."
+      }
     ],
     "instance_default": {
       "name": "kook",
@@ -31,7 +100,9 @@
       "reconnect_delay": 1,
       "max_reconnect_delay": 60,
       "heartbeat_interval": 30,
-      "heartbeat_timeout": 6
+      "heartbeat_timeout": 6,
+      "max_upload_bytes": 10485760,
+      "role_cache_ttl": 300
     }
   }
 }

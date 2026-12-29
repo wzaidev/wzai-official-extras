@@ -161,13 +161,13 @@ func convertMessageEvent(e event.MessageReceiveEvent, botID string, now int64) *
 
 func baseNotice(noticeType, subType string) *EventPayload {
 	return &EventPayload{
-		Kind:        "notice",
-		Type:        "notice." + noticeType,
-		Adapter:     adapterName,
-		Time:        time.Now().Unix(),
-		NoticeType:  noticeType,
-		SubType:     subType,
-		Sender:      SenderInfo{},
+		Kind:       "notice",
+		Type:       "notice." + noticeType,
+		Adapter:    adapterName,
+		Time:       time.Now().Unix(),
+		NoticeType: noticeType,
+		SubType:    subType,
+		Sender:     SenderInfo{},
 	}
 }
 
@@ -303,4 +303,106 @@ func isSelfMessage(ev *EventPayload, botID string) bool {
 		return false
 	}
 	return strings.TrimSpace(ev.UserID) == botID || strings.TrimSpace(ev.Sender.UserID) == botID
+}
+
+func convertGroupMuteEvent(e event.GroupMuteEvent) *EventPayload {
+	sub := "unmute"
+	if e.Duration > 0 {
+		sub = "mute"
+	}
+	ev := baseNotice("group.mute", sub)
+	ev.GroupID = uinString(e.GroupUIN)
+	ev.UserID = uinString(e.UserUIN)
+	ev.OperatorID = uinString(e.OperatorUIN)
+	ev.Comment = strconv.FormatInt(int64(e.Duration), 10)
+	return ev
+}
+
+func convertGroupWholeMuteEvent(e event.GroupWholeMuteEvent) *EventPayload {
+	sub := "off"
+	if e.IsMute {
+		sub = "on"
+	}
+	ev := baseNotice("group.whole_mute", sub)
+	ev.GroupID = uinString(e.GroupUIN)
+	ev.OperatorID = uinString(e.OperatorUIN)
+	return ev
+}
+
+func convertGroupInvitedJoinRequestEvent(e event.GroupInvitedJoinRequestEvent) *EventPayload {
+	return &EventPayload{
+		Kind:        "request",
+		Type:        "request.group.invite",
+		Adapter:     adapterName,
+		Time:        time.Now().Unix(),
+		RequestType: "group",
+		SubType:     "invite",
+		UserID:      uinString(e.InitiatorUIN),
+		GroupID:     uinString(e.GroupUIN),
+		OperatorID:  uinString(e.TargetUserUIN),
+		Flag:        strconv.FormatInt(e.NotificationSeq, 10),
+		Sender:      SenderInfo{UserID: uinString(e.InitiatorUIN)},
+	}
+}
+
+func convertGroupInvitationEvent(e event.GroupInvitationEvent) *EventPayload {
+	return &EventPayload{
+		Kind:        "request",
+		Type:        "request.group.invitation",
+		Adapter:     adapterName,
+		Time:        time.Now().Unix(),
+		RequestType: "group",
+		SubType:     "invitation",
+		UserID:      uinString(e.InitiatorUIN),
+		GroupID:     uinString(e.GroupUIN),
+		Flag:        strconv.FormatInt(e.InvitationSeq, 10),
+		Sender:      SenderInfo{UserID: uinString(e.InitiatorUIN)},
+	}
+}
+
+func convertFriendFileUploadEvent(e event.FriendFileUploadEvent) *EventPayload {
+	if e.IsSelf {
+		return nil
+	}
+	ev := baseNotice("friend.file_upload", "")
+	ev.UserID = uinString(e.UserUIN)
+	ev.MessageID = e.FileID
+	ev.Comment = e.FileName
+	ev.Sender = SenderInfo{UserID: uinString(e.UserUIN)}
+	return ev
+}
+
+func convertFriendDeletedEvent(e event.FriendDeletedEvent) *EventPayload {
+	ev := baseNotice("friend.deleted", "")
+	ev.UserID = uinString(e.UserUIN)
+	ev.OperatorID = uinString(e.UserUIN)
+	ev.Sender = SenderInfo{UserID: uinString(e.UserUIN)}
+	return ev
+}
+
+func convertPinChangedEvent(e event.PinChangedEvent) *EventPayload {
+	notice := "friend.pin"
+	ev := baseNotice(notice, "unpinned")
+	if e.IsPinned {
+		ev.SubType = "pinned"
+	}
+	if e.Scene == message.MessageSceneGroup {
+		ev.Type = "notice.group.pin"
+		ev.NoticeType = "group.pin"
+		ev.GroupID = uinString(e.PeerUIN)
+	} else {
+		ev.UserID = uinString(e.PeerUIN)
+	}
+	return ev
+}
+
+func convertFriendDNDEvent(e event.FriendDoNotDisturbChangeEvent) *EventPayload {
+	sub := "off"
+	if e.IsDoNotDisturb {
+		sub = "on"
+	}
+	ev := baseNotice("friend.dnd", sub)
+	ev.UserID = uinString(e.UserUIN)
+	ev.OperatorID = uinString(e.UserUIN)
+	return ev
 }

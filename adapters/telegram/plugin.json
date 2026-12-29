@@ -1,12 +1,22 @@
 {
   "id": "telegram",
   "name": "Telegram Adapter",
-  "description": "Telegram Bot API adapter ported from AstrBot (getUpdates long polling, text/at/image/reply send).",
-  "version": "1.0.0",
+  "description": "Telegram Bot API adapter ported from AstrBot (getUpdates polling or optional webhook server, callback queries, media metadata, text/at/image/document/voice/video send).",
+  "version": "1.1.0",
   "kind": "adapter",
   "license": "AGPL-3.0-or-later",
-  "permissions": ["network", "events", "send_message", "adapter"],
-  "tags": ["adapter", "telegram", "bot-api", "chat"],
+  "permissions": [
+    "network",
+    "events",
+    "send_message",
+    "adapter"
+  ],
+  "tags": [
+    "adapter",
+    "telegram",
+    "bot-api",
+    "chat"
+  ],
   "homepage": "https://github.com/wzaidev/wzai-official-extras",
   "build": {
     "package": ".",

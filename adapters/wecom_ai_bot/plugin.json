@@ -2,7 +2,7 @@
   "id": "wecom_ai_bot",
   "name": "wecom_ai_bot",
   "description": "WeCom AI Bot (企业微信智能机器人) adapter for wzai: long-connection WebSocket and encrypted JSON webhook callbacks plus message-webhook sending, ported from AstrBot wecom_ai_bot.",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "kind": "adapter",
   "license": "AGPL-3.0-or-later",
   "permissions": [

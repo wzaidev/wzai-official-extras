@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,8 +23,9 @@ var (
 	dingtalkOAuthURL    = "https://api.dingtalk.com/v1.0/oauth2/accessToken"
 	dingtalkHTTPTimeout = 30 * time.Second
 
-	dingtalkBotTopic  = "/v1.0/im/bot/messages/get"
-	dingtalkCardTopic = "/v1.0/card/instances/callback"
+	dingtalkBotTopic   = "/v1.0/im/bot/messages/get"
+	dingtalkCardTopic  = "/v1.0/card/instances/callback"
+	dingtalkEventTopic = "/v1.0/event/callback"
 )
 
 type SentMessage struct {
@@ -214,14 +216,18 @@ func (c *dingtalkClient) doAPI(ctx context.Context, method, apiPath string, body
 // openStream registers the Stream-mode connection subscriptions and returns
 // the websocket endpoint + ticket.
 func (c *dingtalkClient) openStream(ctx context.Context) (endpoint, ticket string, err error) {
+	subscriptions := []map[string]string{
+		{"topic": dingtalkBotTopic, "type": "CALLBACK"},
+		{"topic": dingtalkCardTopic, "type": "CALLBACK"},
+	}
+	if c.cfg.eventsEnabled() {
+		subscriptions = append(subscriptions, map[string]string{"topic": dingtalkEventTopic, "type": "EVENT"})
+	}
 	body := map[string]any{
-		"clientId":     c.cfg.ClientID,
-		"clientSecret": c.cfg.ClientSecret,
-		"subscriptions": []map[string]string{
-			{"topic": dingtalkBotTopic, "type": "CALLBACK"},
-			{"topic": dingtalkCardTopic, "type": "CALLBACK"},
-		},
-		"ua": "wzai-dingtalk-adapter/" + version,
+		"clientId":      c.cfg.ClientID,
+		"clientSecret":  c.cfg.ClientSecret,
+		"subscriptions": subscriptions,
+		"ua":            "wzai-dingtalk-adapter/" + version,
 	}
 	payload, _ := json.Marshal(body)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, dingtalkOpenURL, bytes.NewReader(payload))
@@ -281,9 +287,17 @@ func (c *dingtalkClient) sendMessage(ctx context.Context, target SendTarget, msg
 	if msg == nil || len(msg.Segments) == 0 {
 		return nil, errors.New("dingtalk: message is required")
 	}
-	text, images := buildDingtalkText(msg.Segments)
-	if text == "" && len(images) == 0 {
-		return nil, errors.New("dingtalk: message has no text or supported image URL")
+	out := collectDingtalkOutgoing(msg.Segments)
+	text := out.text
+	if text == "" && len(out.images) == 0 && len(out.media) == 0 {
+		return nil, errors.New("dingtalk: message has no text or supported media")
+	}
+	if out.quoteID != "" && text != "" {
+		if c.cfg.Markdown {
+			text = "> 引用 #" + out.quoteID + "\n" + text
+		} else {
+			text = "[引用 #" + out.quoteID + "] " + text
+		}
 	}
 	targetType := target.Type
 	if targetType == "" {
@@ -344,18 +358,106 @@ func (c *dingtalkClient) sendMessage(ctx context.Context, target SendTarget, msg
 	}
 	if text != "" {
 		if c.cfg.Markdown {
-			if err := sendOne("sampleMarkdown", map[string]any{"title": "wzai", "text": text}); err != nil {
+			param := map[string]any{"title": "wzai", "text": text}
+			if len(out.atUsers) > 0 {
+				param["atUsers"] = out.atUsers
+			}
+			if err := sendOne("sampleMarkdown", param); err != nil {
 				return nil, err
 			}
 		} else {
-			if err := sendOne("sampleText", map[string]any{"content": text}); err != nil {
+			param := map[string]any{"content": text}
+			if len(out.atUsers) > 0 {
+				param["atUsers"] = out.atUsers
+			}
+			if err := sendOne("sampleText", param); err != nil {
 				return nil, err
 			}
 		}
 	}
-	for _, imageURL := range images {
+	for _, imageURL := range out.images {
 		if err := sendOne("sampleImageMsg", map[string]any{"photoURL": imageURL}); err != nil {
 			return nil, err
+		}
+	}
+	for _, m := range out.media {
+		raw, mime, err := c.resolveMediaBytes(ctx, m)
+		if err != nil {
+			return nil, err
+		}
+		name := strings.TrimSpace(m.name)
+		if name == "" {
+			if u, err := url.Parse(m.url); err == nil {
+				name = path.Base(u.Path)
+			}
+		}
+		if name == "" || name == "." || name == "/" {
+			name = "media.bin"
+		}
+		if mime == "" {
+			mime = m.mime
+		}
+		res, err := c.uploadRobotMedia(ctx, raw, name, mime)
+		if err != nil {
+			return nil, err
+		}
+		downloadCode := res.DownloadCode
+		mediaID := res.MediaID
+		switch m.kind {
+		case "image":
+			if res.URL != "" {
+				if err := sendOne("sampleImageMsg", map[string]any{"photoURL": res.URL}); err != nil {
+					return nil, err
+				}
+				continue
+			}
+			param := map[string]any{"fileName": firstNonEmpty(res.FileName, name), "fileType": "image"}
+			if downloadCode != "" {
+				param["downloadCode"] = downloadCode
+			}
+			if mediaID != "" {
+				param["mediaId"] = mediaID
+			}
+			if err := sendOne("sampleFile", param); err != nil {
+				return nil, err
+			}
+		case "file":
+			ext := strings.TrimPrefix(strings.ToLower(path.Ext(name)), ".")
+			if ext == "" {
+				ext = "stream"
+			}
+			param := map[string]any{"fileName": firstNonEmpty(res.FileName, name), "fileType": ext}
+			if downloadCode != "" {
+				param["downloadCode"] = downloadCode
+			}
+			if mediaID != "" {
+				param["mediaId"] = mediaID
+			}
+			if err := sendOne("sampleFile", param); err != nil {
+				return nil, err
+			}
+		case "record":
+			param := map[string]any{"fileName": firstNonEmpty(res.FileName, name), "fileType": strings.TrimPrefix(strings.ToLower(path.Ext(name)), ".")}
+			if downloadCode != "" {
+				param["downloadCode"] = downloadCode
+			}
+			if mediaID != "" {
+				param["mediaId"] = mediaID
+			}
+			if err := sendOne("sampleAudio", param); err != nil {
+				return nil, err
+			}
+		case "video":
+			param := map[string]any{"fileName": firstNonEmpty(res.FileName, name), "videoType": strings.TrimPrefix(strings.ToLower(path.Ext(name)), ".")}
+			if downloadCode != "" {
+				param["downloadCode"] = downloadCode
+			}
+			if mediaID != "" {
+				param["mediaId"] = mediaID
+			}
+			if err := sendOne("sampleVideo", param); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if last == nil {

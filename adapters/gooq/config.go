@@ -64,8 +64,27 @@ type InstanceConfig struct {
 	RenewalTimeoutSeconds      int64 `json:"renewal_timeout_seconds"`
 	VerificationTimeoutSeconds int64 `json:"verification_timeout_seconds"`
 
-	Reconnect                *bool `json:"reconnect"`
-	ReconnectIntervalSeconds int64 `json:"reconnect_interval_seconds"`
+	Reconnect                   *bool `json:"reconnect"`
+	ReconnectIntervalSeconds    int64 `json:"reconnect_interval_seconds"`
+	ReconnectMaxIntervalSeconds int64 `json:"reconnect_max_interval_seconds"`
+
+	DownloadInboundMedia bool   `json:"download_inbound_media"`
+	MediaDir             string `json:"media_dir"`
+	MaxMediaBytes        int64  `json:"max_media_bytes"`
+}
+
+func (c InstanceConfig) reconnectMaxInterval() int64 {
+	if c.ReconnectMaxIntervalSeconds <= 0 {
+		return 30
+	}
+	return c.ReconnectMaxIntervalSeconds
+}
+
+func (c InstanceConfig) maxMediaBytes() int64 {
+	if c.MaxMediaBytes <= 0 {
+		return 20 << 20
+	}
+	return c.MaxMediaBytes
 }
 
 func (c InstanceConfig) reconnectEnabled() bool {
@@ -169,6 +188,7 @@ func normalizeInstance(c *InstanceConfig) {
 	if c.ReconnectIntervalSeconds <= 0 {
 		c.ReconnectIntervalSeconds = 3
 	}
+	c.MediaDir = strings.TrimSpace(c.MediaDir)
 }
 
 func validateInstance(c InstanceConfig, index int, seen map[string]int) error {
@@ -212,8 +232,15 @@ func validateInstance(c InstanceConfig, index int, seen map[string]int) error {
 	}
 	if c.RenewalIntervalSeconds < 0 || c.RenewalJitterSeconds < 0 ||
 		c.RenewalDrainTimeoutSeconds < 0 || c.RenewalTimeoutSeconds < 0 ||
-		c.VerificationTimeoutSeconds < 0 || c.ReconnectIntervalSeconds < 0 {
+		c.VerificationTimeoutSeconds < 0 || c.ReconnectIntervalSeconds < 0 ||
+		c.ReconnectMaxIntervalSeconds < 0 {
 		return fmt.Errorf("%s duration/interval fields must not be negative", prefix)
+	}
+	if strings.ContainsRune(c.MediaDir, '\x00') {
+		return fmt.Errorf("%s.media_dir contains NUL", prefix)
+	}
+	if c.MaxMediaBytes < 0 || (c.MaxMediaBytes > 0 && c.MaxMediaBytes < 1024) || c.MaxMediaBytes > 100<<20 {
+		return fmt.Errorf("%s.max_media_bytes must be between 1024 and %d", prefix, 100<<20)
 	}
 	return nil
 }
@@ -302,7 +329,13 @@ func adapterSchema() AdapterSchema {
 			{Key: "verification_timeout_seconds", Label: "异常设备验证超时 (秒)", Type: "number",
 				Description: "默认 180"},
 			{Key: "reconnect", Label: "离线后重新登录", Type: "switch", Default: true},
-			{Key: "reconnect_interval_seconds", Label: "重试间隔 (秒)", Type: "number", Default: 3},
+			{Key: "reconnect_interval_seconds", Label: "Reconnect interval (s)", Type: "number", Default: 3},
+			{Key: "reconnect_max_interval_seconds", Label: "Reconnect max interval (s)", Type: "number", Default: 30},
+			{Key: "download_inbound_media", Label: "Download inbound media", Type: "switch", Default: false,
+				Description: "Download inbound image/record/video/file media into attachment bytes (bounded by max_media_bytes)."},
+			{Key: "media_dir", Label: "Inbound media directory (optional)", Type: "text",
+				Description: "Save downloaded media files with 0600 permissions."},
+			{Key: "max_media_bytes", Label: "Max media bytes", Type: "number", Default: 20 << 20},
 		},
 	}
 }

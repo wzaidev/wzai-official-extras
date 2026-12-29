@@ -381,3 +381,177 @@ func TestKookStartFakeGateway(t *testing.T) {
 		t.Fatalf("missing bot_disconnected in stop calls: %+v", calls)
 	}
 }
+
+func TestKookUploadCardChatCode(t *testing.T) {
+	var assetCalls, msgCalls int
+	var lastBody map[string]any
+	var uploadedName, uploadedContent string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/asset/create":
+			assetCalls++
+			if err := r.ParseMultipartForm(1 << 20); err != nil {
+				t.Errorf("multipart: %v", err)
+				w.WriteHeader(400)
+				return
+			}
+			f, h, err := r.FormFile("file")
+			if err != nil {
+				t.Errorf("form file: %v", err)
+				w.WriteHeader(400)
+				return
+			}
+			uploadedName = h.Filename
+			raw, _ := io.ReadAll(f)
+			uploadedContent = string(raw)
+			_, _ = w.Write([]byte(`{"code":0,"message":"ok","data":{"url":"https://cdn.example/up.png"}}`))
+		case "/api/v3/message/create", "/api/v3/direct-message/create":
+			msgCalls++
+			raw, _ := io.ReadAll(r.Body)
+			lastBody = nil
+			_ = json.Unmarshal(raw, &lastBody)
+			_, _ = w.Write([]byte(`{"code":0,"message":"ok","data":{"msg_id":"m-ok"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	cfg := InstanceConfig{Name: "k1", Token: "tok", APIBaseURL: srv.URL, MaxUploadBytes: 1 << 20}
+	normalizeInstance(&cfg, 0)
+	a := newPluginAdapter()
+	a.clients = []*kookClient{newKookClient(cfg)}
+	a.instances = []InstanceConfig{cfg}
+	a.started = true
+
+	// Image bytes are uploaded through asset/create and embedded as KMarkdown image.
+	payload := `{"target":{"type":"group","group_id":"ch"},"message":{"segments":[{"type":"text","data":{"text":"pic "}},{"type":"image","attachment":{"data":"aGVsbG8=","name":"a.png","mime":"image/png"}}]}}`
+	if _, err := a.Send([]byte(payload)); err != nil {
+		t.Fatalf("upload send: %v", err)
+	}
+	if assetCalls != 1 || uploadedName != "a.png" || uploadedContent != "hello" {
+		t.Fatalf("bad upload: calls=%d name=%s content=%q", assetCalls, uploadedName, uploadedContent)
+	}
+	if lastBody["content"] != "pic ![image](https://cdn.example/up.png)" || lastBody["type"] != float64(9) {
+		t.Fatalf("bad image body: %v", lastBody)
+	}
+
+	// Card message uses type 10 with JSON content.
+	card := `{"target":{"type":"group","group_id":"ch"},"message":{"card":{"type":"card","theme":"secondary","modules":[{"type":"section","text":{"type":"plain-text","content":"hi"}}]}}}`
+	if _, err := a.Send([]byte(card)); err != nil {
+		t.Fatalf("card send: %v", err)
+	}
+	if lastBody["type"] != float64(10) {
+		t.Fatalf("card type not 10: %v", lastBody)
+	}
+	cs, _ := lastBody["content"].(string)
+	if !strings.Contains(cs, `"type":"card"`) || !strings.Contains(cs, `"content":"hi"`) {
+		t.Fatalf("bad card content: %v", lastBody["content"])
+	}
+
+	// chat_code direct message can omit user_id.
+	if _, err := a.Send([]byte(`{"target":{"type":"private","chat_code":"cc-1"},"message":"hi"}`)); err != nil {
+		t.Fatalf("chat_code send: %v", err)
+	}
+	if lastBody["chat_code"] != "cc-1" {
+		t.Fatalf("missing chat_code: %v", lastBody)
+	}
+	if _, ok := lastBody["target_id"]; ok {
+		t.Fatalf("unexpected target_id: %v", lastBody)
+	}
+	if msgCalls != 3 {
+		t.Fatalf("expected 3 message calls, got %d", msgCalls)
+	}
+}
+
+func TestKookButtonSystemEvent(t *testing.T) {
+	data := kookMessageData{
+		ChannelType: "GROUP",
+		Type:        255,
+		TargetID:    "chan-1",
+		MsgID:       "sys-1",
+		Content:     json.RawMessage(`{"msg_id":"m-card","user_id":"u-1","value":"approve","guild_id":"g-1"}`),
+	}
+	data.Extra.Type = json.RawMessage(`"message_btn_click"`)
+	data.Extra.ChannelName = "general"
+	data.Extra.Role = "admin"
+	ev := convertKookMessage(data, "bot-1", 1800000000)
+	if ev == nil {
+		t.Fatal("nil button event")
+	}
+	if ev.Kind != "notice" || ev.NoticeType != "message_btn_click" || ev.Type != "notice.message_btn_click" {
+		t.Fatalf("bad notice type: %+v", ev)
+	}
+	if ev.Text != "approve" || ev.UserID != "u-1" || ev.OperatorID != "u-1" || ev.GroupID != "chan-1" || ev.MessageID != "m-card" {
+		t.Fatalf("bad button fields: %+v", ev)
+	}
+	// Plain system message without body/type is ignored.
+	plain := kookMessageData{ChannelType: "GROUP", Type: 255, TargetID: "c"}
+	if convertKookMessage(plain, "bot-1", 1) != nil {
+		t.Fatal("plain system message should be ignored")
+	}
+}
+
+func TestKookGuildRoleCacheAndMember(t *testing.T) {
+	var roleCalls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/guild/role/list":
+			roleCalls++
+			if r.URL.Query().Get("guild_id") != "g-1" {
+				w.WriteHeader(400)
+				return
+			}
+			_, _ = w.Write([]byte(`{"code":0,"message":"ok","data":{"items":[{"role_id":1,"name":"Admin","color":0,"position":1},{"role_id":2,"name":"Member","position":2}]}}`))
+		case "/api/v3/guild/user-list":
+			_, _ = w.Write([]byte(`{"code":0,"message":"ok","data":{"items":[{"id":"u-1","username":"alice","nickname":"Alice","online":true,"roles":[1,2]}]}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	cfg := InstanceConfig{Name: "k1", Token: "tok", APIBaseURL: srv.URL, RoleCacheTTL: 60}
+	normalizeInstance(&cfg, 0)
+	a := newPluginAdapter()
+	c := newKookClient(cfg)
+	a.clients = []*kookClient{c}
+	a.instances = []InstanceConfig{cfg}
+	a.started = true
+
+	res, err := a.API([]byte(`{"action":"get_guild_roles","params":{"guild_id":"g-1"}}`))
+	if err != nil {
+		t.Fatalf("roles: %v", err)
+	}
+	if res.(map[string]any)["cached"] != false {
+		t.Fatalf("first call should miss cache: %v", res)
+	}
+	res2, err := a.API([]byte(`{"action":"get_guild_roles","params":{"guild_id":"g-1"}}`))
+	if err != nil {
+		t.Fatalf("roles cached: %v", err)
+	}
+	if res2.(map[string]any)["cached"] != true || roleCalls != 1 {
+		t.Fatalf("role cache not used: calls=%d res=%v", roleCalls, res2)
+	}
+	member, err := a.API([]byte(`{"action":"get_guild_member","params":{"guild_id":"g-1","user_id":"u-1"}}`))
+	if err != nil {
+		t.Fatalf("member: %v", err)
+	}
+	mm := member.(map[string]any)
+	if mm["nickname"] != "Alice" || mm["role_lookup"] != true {
+		t.Fatalf("bad member: %v", mm)
+	}
+	rn, _ := mm["role_names"].([]string)
+	if len(rn) != 2 || rn[0] != "Admin" || rn[1] != "Member" {
+		t.Fatalf("bad role names: %v", mm["role_names"])
+	}
+}
+
+func TestKookUploadLimitAndConfig(t *testing.T) {
+	cfg := InstanceConfig{Name: "k", Token: "t", APIBaseURL: "http://127.0.0.1:1", MaxUploadBytes: 64 << 20}
+	normalizeInstance(&cfg, 0)
+	if err := validateInstance(cfg, 0); err != nil {
+		t.Fatalf("max upload cap should be allowed: %v", err)
+	}
+	if res := decodeMap(t, handleCall("adapter.validate", `{"instances":[{"name":"k","token":"t","max_upload_bytes":999999999}]}`)); res["error"] == nil {
+		t.Fatal("expected max_upload_bytes range error")
+	}
+}

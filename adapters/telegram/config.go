@@ -32,8 +32,26 @@ type InstanceConfig struct {
 	PollRestartDelay *float64 `json:"telegram_polling_restart_delay"`
 	CommandRegister  *bool    `json:"telegram_command_register"`
 
+	WebhookEnable      *bool  `json:"telegram_webhook_enable"`
+	WebhookHost        string `json:"telegram_webhook_host"`
+	WebhookPort        int    `json:"telegram_webhook_port"`
+	WebhookPath        string `json:"telegram_webhook_path"`
+	WebhookSecretToken string `json:"telegram_webhook_secret_token"`
+	TextFormat         string `json:"telegram_text_format"`
+
 	Reconnect                *bool `json:"reconnect"`
 	ReconnectIntervalSeconds int64 `json:"reconnect_interval_seconds"`
+}
+
+func (c InstanceConfig) webhookEnabled() bool {
+	return c.WebhookEnable != nil && *c.WebhookEnable
+}
+
+func (c InstanceConfig) textFormat() string {
+	if strings.EqualFold(strings.TrimSpace(c.TextFormat), "markdownv2") {
+		return "markdownv2"
+	}
+	return "plain"
 }
 
 func (c InstanceConfig) reconnectEnabled() bool {
@@ -79,6 +97,25 @@ func normalizeInstance(c *InstanceConfig, index int) {
 	if c.ReconnectIntervalSeconds <= 0 {
 		c.ReconnectIntervalSeconds = 5
 	}
+	c.WebhookHost = strings.TrimSpace(c.WebhookHost)
+	if c.WebhookHost == "" {
+		c.WebhookHost = "0.0.0.0"
+	}
+	if c.WebhookPort == 0 {
+		c.WebhookPort = 8443
+	}
+	c.WebhookPath = strings.TrimSpace(c.WebhookPath)
+	if c.WebhookPath == "" {
+		c.WebhookPath = "/telegram/webhook"
+	}
+	if !strings.HasPrefix(c.WebhookPath, "/") {
+		c.WebhookPath = "/" + c.WebhookPath
+	}
+	c.WebhookSecretToken = strings.TrimSpace(c.WebhookSecretToken)
+	c.TextFormat = strings.ToLower(strings.TrimSpace(c.TextFormat))
+	if c.TextFormat == "" {
+		c.TextFormat = "plain"
+	}
 }
 
 func validateInstance(c InstanceConfig, index int, seen map[string]int) error {
@@ -110,6 +147,25 @@ func validateInstance(c InstanceConfig, index int, seen map[string]int) error {
 	}
 	if c.ReconnectIntervalSeconds < 0 {
 		return fmt.Errorf("%s.reconnect_interval_seconds must not be negative", prefix)
+	}
+	if c.webhookEnabled() {
+		if c.WebhookPort < 1 || c.WebhookPort > 65535 {
+			return fmt.Errorf("%s.telegram_webhook_port must be between 1 and 65535", prefix)
+		}
+		if c.WebhookHost == "" {
+			return fmt.Errorf("%s.telegram_webhook_host is required", prefix)
+		}
+		if !strings.HasPrefix(c.WebhookPath, "/") {
+			return fmt.Errorf("%s.telegram_webhook_path must start with /", prefix)
+		}
+		if strings.ContainsAny(c.WebhookSecretToken, " \t\r\n") {
+			return fmt.Errorf("%s.telegram_webhook_secret_token must not contain whitespace", prefix)
+		}
+	}
+	switch c.TextFormat {
+	case "plain", "markdownv2":
+	default:
+		return fmt.Errorf("%s.telegram_text_format must be plain or markdownv2", prefix)
 	}
 	return nil
 }
@@ -145,6 +201,11 @@ func adapterSchema() AdapterSchema {
 			"telegram_file_base_url":         defaultTelegramFile,
 			"telegram_polling_restart_delay": 5,
 			"telegram_command_register":      true,
+			"telegram_webhook_enable":        false,
+			"telegram_webhook_host":          "0.0.0.0",
+			"telegram_webhook_port":          8443,
+			"telegram_webhook_path":          "/telegram/webhook",
+			"telegram_text_format":           "plain",
 			"reconnect":                      true,
 			"reconnect_interval_seconds":     5,
 		},
@@ -161,6 +222,16 @@ func adapterSchema() AdapterSchema {
 				Default: 5, Description: "getUpdates 轮询失败后的重启等待秒数，最小 0.1"},
 			{Key: "telegram_command_register", Label: "注册 Bot 命令", Type: "switch",
 				Default: true, Description: "兼容 AstrBot 配置字段；外置适配器当前仅保存配置，不自动上传命令列表"},
+			{Key: "telegram_webhook_enable", Label: "Enable webhook mode", Type: "switch", Default: false,
+				Description: "When enabled, receive updates from a local Telegram webhook HTTP server instead of getUpdates polling"},
+			{Key: "telegram_webhook_host", Label: "Webhook host", Type: "text", Default: "0.0.0.0"},
+			{Key: "telegram_webhook_port", Label: "Webhook port", Type: "number", Default: 8443},
+			{Key: "telegram_webhook_path", Label: "Webhook path", Type: "text", Default: "/telegram/webhook"},
+			{Key: "telegram_webhook_secret_token", Label: "Webhook secret token", Type: "secret",
+				Description: "Optional X-Telegram-Bot-Api-Secret-Token value required on inbound webhook requests"},
+			{Key: "telegram_text_format", Label: "Outbound text format", Type: "select",
+				Options: []string{"plain", "markdownv2"}, Default: "plain",
+				Description: "plain keeps text unescaped; markdownv2 escapes text and sets parse_mode=MarkdownV2"},
 			{Key: "reconnect", Label: "断线自动重连", Type: "switch", Default: true},
 			{Key: "reconnect_interval_seconds", Label: "重连间隔（秒）", Type: "number", Default: 5},
 		},

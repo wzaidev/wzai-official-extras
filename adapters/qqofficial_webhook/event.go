@@ -26,6 +26,7 @@ type Attachment struct {
 	File string `json:"file,omitempty"`
 	Name string `json:"name,omitempty"`
 	Mime string `json:"mime,omitempty"`
+	Size int64  `json:"size,omitempty"`
 }
 
 // Segment mirrors core.Segment (text/at/image/reply/file/...).
@@ -43,25 +44,37 @@ type Message struct {
 
 // EventPayload is carried in adapter.emit action "event".
 type EventPayload struct {
-	Kind        string     `json:"kind,omitempty"`
-	Type        string     `json:"type,omitempty"`
-	Adapter     string     `json:"adapter,omitempty"`
-	BotID       string     `json:"bot_id,omitempty"`
-	Time        int64      `json:"time,omitempty"`
-	MessageType string     `json:"message_type,omitempty"`
-	SubType     string     `json:"sub_type,omitempty"`
-	UserID      string     `json:"user_id,omitempty"`
-	GroupID     string     `json:"group_id,omitempty"`
-	GroupName   string     `json:"group_name,omitempty"`
-	MessageID   string     `json:"message_id,omitempty"`
-	RawMessage  string     `json:"raw_message,omitempty"`
-	Text        string     `json:"text,omitempty"`
-	QuoteID     string     `json:"quote_id,omitempty"`
-	Sender      SenderInfo `json:"sender"`
-	Message     *Message   `json:"message,omitempty"`
-	IsToMe      bool       `json:"is_to_me,omitempty"`
-	At          []string   `json:"at,omitempty"`
-	SelfID      string     `json:"self_id,omitempty"`
+	Kind        string           `json:"kind,omitempty"`
+	Type        string           `json:"type,omitempty"`
+	Adapter     string           `json:"adapter,omitempty"`
+	BotID       string           `json:"bot_id,omitempty"`
+	Time        int64            `json:"time,omitempty"`
+	MessageType string           `json:"message_type,omitempty"`
+	SubType     string           `json:"sub_type,omitempty"`
+	UserID      string           `json:"user_id,omitempty"`
+	GroupID     string           `json:"group_id,omitempty"`
+	GroupName   string           `json:"group_name,omitempty"`
+	MessageID   string           `json:"message_id,omitempty"`
+	RawMessage  string           `json:"raw_message,omitempty"`
+	Text        string           `json:"text,omitempty"`
+	QuoteID     string           `json:"quote_id,omitempty"`
+	Sender      SenderInfo       `json:"sender"`
+	Message     *Message         `json:"message,omitempty"`
+	IsToMe      bool             `json:"is_to_me,omitempty"`
+	At          []string         `json:"at,omitempty"`
+	SelfID      string           `json:"self_id,omitempty"`
+	EventID     string           `json:"event_id,omitempty"`
+	Interaction *InteractionInfo `json:"interaction,omitempty"`
+}
+
+// InteractionInfo carries interaction/button callback metadata.
+type InteractionInfo struct {
+	ID         string `json:"id,omitempty"`
+	Type       string `json:"type,omitempty"`
+	ButtonID   string `json:"button_id,omitempty"`
+	ButtonData string `json:"button_data,omitempty"`
+	MessageID  string `json:"message_id,omitempty"`
+	ChatType   string `json:"chat_type,omitempty"`
 }
 
 // OutgoingMessage is the parsed host adapter.send message body.
@@ -323,16 +336,35 @@ func attachmentSegment(a qqAttachment) *Segment {
 	}
 	ct := strings.ToLower(strings.TrimSpace(a.ContentType))
 	ext := strings.ToLower(path.Ext(a.Filename))
-	att := &Attachment{URL: url, Name: a.Filename, Mime: a.ContentType}
+	att := &Attachment{URL: url, Name: a.Filename, Mime: a.ContentType, Size: a.Size}
+	sizeStr := strconv.FormatInt(a.Size, 10)
+	if a.Size <= 0 {
+		sizeStr = ""
+	}
+	baseData := func(extra map[string]string) map[string]string {
+		d := map[string]string{
+			"url":  url,
+			"file": url,
+			"name": a.Filename,
+			"mime": a.ContentType,
+		}
+		if sizeStr != "" {
+			d["size"] = sizeStr
+		}
+		for k, v := range extra {
+			d[k] = v
+		}
+		return d
+	}
 	switch {
 	case strings.HasPrefix(ct, "image"), isImageExt(ext):
-		return &Segment{Type: "image", Data: map[string]string{"file": url, "url": url, "name": a.Filename}, Attachment: att}
+		return &Segment{Type: "image", Data: baseData(nil), Attachment: att}
 	case strings.HasPrefix(ct, "voice"), strings.HasPrefix(ct, "audio"), isAudioExt(ext):
-		return &Segment{Type: "record", Data: map[string]string{"file": url, "url": url}, Attachment: att}
+		return &Segment{Type: "record", Data: baseData(nil), Attachment: att}
 	case strings.HasPrefix(ct, "video"), isVideoExt(ext):
-		return &Segment{Type: "video", Data: map[string]string{"file": url, "url": url}, Attachment: att}
+		return &Segment{Type: "video", Data: baseData(nil), Attachment: att}
 	default:
-		return &Segment{Type: "file", Data: map[string]string{"file": url, "url": url, "name": a.Filename}, Attachment: att}
+		return &Segment{Type: "file", Data: baseData(nil), Attachment: att}
 	}
 }
 
@@ -551,4 +583,143 @@ func buildQQText(segments []Segment) (text string, replyID string, images []stri
 		}
 	}
 	return strings.TrimRight(b.String(), " \t"), replyID, images
+}
+
+// ---- QQ interaction (button callback) conversion ----
+
+func rawJSONScalarString(raw json.RawMessage) string {
+	s := strings.TrimSpace(string(raw))
+	if s == "" || s == "null" {
+		return ""
+	}
+	if len(s) >= 2 && s[0] == '"' {
+		var str string
+		if json.Unmarshal(raw, &str) == nil {
+			return str
+		}
+	}
+	return strings.Trim(s, `"`)
+}
+
+// convertQQInteraction converts an INTERACTION_CREATE dispatch payload into an
+// interaction event carrying button/interaction metadata.
+func convertQQInteraction(raw json.RawMessage, selfID, botID string, now int64) (*EventPayload, string, bool) {
+	var d struct {
+		ID                string          `json:"id"`
+		Type              json.RawMessage `json:"type"`
+		ChatType          json.RawMessage `json:"chat_type"`
+		GroupOpenID       string          `json:"group_openid"`
+		ChannelID         string          `json:"channel_id"`
+		GuildID           string          `json:"guild_id"`
+		UserOpenID        string          `json:"user_openid"`
+		GroupMemberOpenID string          `json:"group_member_openid"`
+		MemberOpenID      string          `json:"member_openid"`
+		MessageID         string          `json:"message_id"`
+		Username          string          `json:"username"`
+		Nickname          string          `json:"nickname"`
+		ApplicationID     string          `json:"application_id"`
+		Timestamp         json.RawMessage `json:"timestamp"`
+		Data              struct {
+			Type       json.RawMessage `json:"type"`
+			Content    string          `json:"content"`
+			ButtonID   string          `json:"button_id"`
+			ButtonData string          `json:"button_data"`
+			UserID     string          `json:"user_id"`
+			Resolved   struct {
+				ButtonID   string `json:"button_id"`
+				ButtonData string `json:"button_data"`
+				UserID     string `json:"user_id"`
+			} `json:"resolved"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &d); err != nil {
+		return nil, "", false
+	}
+	if d.ID == "" && d.MessageID == "" && d.UserOpenID == "" && d.GroupMemberOpenID == "" {
+		return nil, "", false
+	}
+	userID := firstNonEmpty(d.Data.Resolved.UserID, d.Data.UserID, d.GroupMemberOpenID, d.MemberOpenID, d.UserOpenID)
+	if userID == "" {
+		return nil, "", false
+	}
+	if selfID != "" && userID == selfID {
+		return nil, "", false
+	}
+	scene := "friend"
+	messageType := "private"
+	groupID := ""
+	groupName := ""
+	if d.GroupOpenID != "" {
+		scene = "group"
+		messageType = "group"
+		groupID = d.GroupOpenID
+	} else if d.ChannelID != "" || d.GuildID != "" {
+		scene = "channel"
+		messageType = "group"
+		groupID = firstNonEmpty(d.ChannelID, d.GuildID)
+	}
+	itypeRaw := firstNonEmpty(rawJSONScalarString(d.Data.Type), rawJSONScalarString(d.Type))
+	itypeName := "interaction"
+	switch itypeRaw {
+	case "11":
+		itypeName = "button"
+	case "12":
+		itypeName = "modal"
+	default:
+		if itypeRaw != "" {
+			itypeName = itypeRaw
+		} else if firstNonEmpty(d.Data.Resolved.ButtonData, d.Data.ButtonData) != "" {
+			itypeName = "button"
+		}
+	}
+	buttonData := firstNonEmpty(d.Data.Resolved.ButtonData, d.Data.ButtonData, d.Data.Content)
+	buttonID := firstNonEmpty(d.Data.Resolved.ButtonID, d.Data.ButtonID)
+	text := strings.TrimSpace(firstNonEmpty(buttonData, d.Data.Content, buttonID))
+	ts := parseTimestampRaw(d.Timestamp)
+	if ts <= 0 {
+		ts = now
+		if ts <= 0 {
+			ts = time.Now().Unix()
+		}
+	}
+	rawText := strings.TrimSpace(string(raw))
+	segments := []Segment{{Type: "text", Data: map[string]string{"text": text}}}
+	if buttonData != "" {
+		segments = append(segments, Segment{Type: "button", Data: map[string]string{
+			"id":   buttonID,
+			"data": buttonData,
+		}})
+	}
+	ev := &EventPayload{
+		Kind:        "interaction",
+		Type:        "interaction." + itypeName,
+		SubType:     itypeRaw,
+		Adapter:     adapterName,
+		BotID:       botID,
+		Time:        ts,
+		MessageType: messageType,
+		UserID:      userID,
+		GroupID:     groupID,
+		GroupName:   groupName,
+		MessageID:   d.MessageID,
+		EventID:     d.ID,
+		RawMessage:  rawText,
+		Text:        text,
+		Sender: SenderInfo{
+			UserID:   userID,
+			Nickname: firstNonEmpty(d.Nickname, d.Username),
+		},
+		Message: &Message{Segments: segments, Raw: rawText},
+		IsToMe:  true,
+		SelfID:  selfID,
+		Interaction: &InteractionInfo{
+			ID:         d.ID,
+			Type:       itypeRaw,
+			ButtonID:   buttonID,
+			ButtonData: buttonData,
+			MessageID:  d.MessageID,
+			ChatType:   rawJSONScalarString(d.ChatType),
+		},
+	}
+	return ev, scene, true
 }

@@ -73,8 +73,22 @@ func (in *dingtalkInstance) handleFrame(a *pluginAdapter, frame streamFrame) (bo
 		}
 	}
 
-	switch topic {
-	case dingtalkBotTopic:
+	if strings.EqualFold(frame.Type, "EVENT") {
+		data := decodeFrameData(frame.Data)
+		headerEventID := firstNonEmpty(frame.Headers["eventId"], frame.Headers["event_id"])
+		if ev := convertDingtalkEvent(topic, data, in.botID, headerEventID, time.Now().Unix()); ev != nil {
+			a.emitEvent(*ev)
+		}
+		if messageID != "" {
+			if err := in.sendAck(messageID, "{}"); err != nil {
+				return false, err
+			}
+		}
+		return false, nil
+	}
+
+	switch {
+	case topic == dingtalkBotTopic:
 		data := decodeFrameData(frame.Data)
 		if len(data) > 0 {
 			now := time.Now().Unix()
@@ -82,15 +96,25 @@ func (in *dingtalkInstance) handleFrame(a *pluginAdapter, frame streamFrame) (bo
 				if staffID != "" {
 					in.client.rememberStaff(ev.UserID, staffID)
 				}
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				in.client.enrichInboundMedia(ctx, ev, in.cfg.mediaMaxBytes(), in.cfg.downloadInboundMedia())
+				cancel()
 				a.emitEvent(*ev)
 			}
 		}
 		if err := in.sendAck(messageID, `{"response":null}`); err != nil {
 			return false, err
 		}
-	case dingtalkCardTopic:
-		// Interactive card callbacks are acknowledged so DingTalk stops
-		// retrying; turning them into wzai events is not implemented yet.
+	case topic == dingtalkCardTopic || strings.Contains(topic, "/card/instances/callback"):
+		data := decodeFrameData(frame.Data)
+		if len(data) > 0 {
+			if ev, staffID, ok := convertDingtalkCardEvent(data, in.botID, time.Now().Unix()); ok && ev != nil {
+				if staffID != "" {
+					in.client.rememberStaff(ev.UserID, staffID)
+				}
+				a.emitEvent(*ev)
+			}
+		}
 		if err := in.sendAck(messageID, `{"response":null}`); err != nil {
 			return false, err
 		}

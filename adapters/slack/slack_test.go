@@ -88,7 +88,11 @@ func newSlackFakeServer(t *testing.T) (*httptest.Server, *slackFake) {
 			if name == "" {
 				name = uid
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "user": map[string]any{"id": uid, "real_name": name, "name": name}})
+			userMap := map[string]any{"id": uid, "real_name": name, "name": name}
+			if uid == "U3" {
+				userMap["is_admin"] = true
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "user": userMap})
 		case "/api/conversations.info":
 			ch := toStr(req["channel"])
 			if ch == "D1" {
@@ -303,6 +307,180 @@ func TestSlackSend(t *testing.T) {
 	if _, err := s.send(context.Background(), MessageTarget{Type: "group", GroupID: "C1"}, empty); err == nil {
 		t.Fatal("empty message should fail")
 	}
+}
+
+func TestSlackBlocksFilesAndRoles(t *testing.T) {
+	srv, fake := newSlackFakeServer(t)
+	cfg := InstanceConfig{Name: "sl", BotToken: "xoxb-a", AppToken: "xapp-b", ConnectionMode: "socket", APIBase: srv.URL + "/api"}
+	s := newPlatformConn(cfg, newPluginAdapter()).(*slackConn)
+	s.botID = "U999"
+
+	// rich_text blocks used when text is missing
+	blockEvent := map[string]any{
+		"type": "message", "user": "U3", "channel": "C1", "channel_type": "channel",
+		"ts": "1700000004.000",
+		"blocks": []any{map[string]any{
+			"type": "rich_text",
+			"elements": []any{map[string]any{
+				"type": "rich_text_section",
+				"elements": []any{
+					map[string]any{"type": "text", "text": "block "},
+					map[string]any{"type": "user", "user_id": "U2"},
+					map[string]any{"type": "text", "text": " hi"},
+				},
+			}},
+		}},
+	}
+	ev := s.convertMessage(context.Background(), blockEvent)
+	if ev == nil {
+		t.Fatal("nil block event")
+	}
+	if ev.Sender.Role != "admin" {
+		t.Fatalf("expected admin role from users.info, got %q", ev.Sender.Role)
+	}
+	if len(ev.At) != 1 || ev.At[0] != "U2" || !strings.Contains(ev.Text, "block") || !strings.Contains(ev.Text, "hi") {
+		t.Fatalf("bad block event: text=%q at=%v", ev.Text, ev.At)
+	}
+
+	// non-image inbound file becomes file segment
+	fileEvent := map[string]any{
+		"type": "message", "user": "U1", "channel": "C1", "channel_type": "channel",
+		"text": "see file", "ts": "1700000005.000",
+		"files": []any{map[string]any{
+			"id": "F8", "name": "report.pdf", "mimetype": "application/pdf",
+			"url_private": "https://files.slack.com/report.pdf",
+		}},
+	}
+	fev := s.convertMessage(context.Background(), fileEvent)
+	if fev == nil {
+		t.Fatal("nil file event")
+	}
+	last := fev.Message.Segments[len(fev.Message.Segments)-1]
+	if last.Type != "file" || last.Attach == nil || last.Attach.Name != "report.pdf" || last.Attach.Mime != "application/pdf" {
+		t.Fatalf("bad inbound file segment: %+v", last)
+	}
+
+	// non-image outbound upload -> external upload with channel_id + message fallback
+	outMsg, _ := parseOutgoingMessage(json.RawMessage(`{"segments":[
+		{"type":"file","data":{},"attachment":{"data":"UERGREFUQQ==","name":"report.pdf"}}
+	]}`))
+	sent, err := s.send(context.Background(), MessageTarget{Type: "group", GroupID: "C1"}, outMsg)
+	if err != nil || sent.MessageID == "" {
+		t.Fatalf("non-image send failed: %v %+v", err, sent)
+	}
+	fake.mu.Lock()
+	var complete, post *slackReq
+	for i := range fake.requests {
+		switch fake.requests[i].Path {
+		case "/api/files.completeUploadExternal":
+			complete = &fake.requests[i]
+		case "/api/chat.postMessage":
+			post = &fake.requests[i]
+		}
+	}
+	fake.mu.Unlock()
+	if complete == nil || !strings.Contains(complete.Body, `"channel_id":"C1"`) || !strings.Contains(complete.Body, `"id":"F1"`) {
+		t.Fatalf("bad completeUploadExternal body: %+v", complete)
+	}
+	if post == nil || !strings.Contains(post.Body, "report.pdf") {
+		t.Fatalf("bad postMessage fallback: %+v", post)
+	}
+	var postBody map[string]any
+	_ = json.Unmarshal([]byte(post.Body), &postBody)
+	if _, hasBlocks := postBody["blocks"]; hasBlocks {
+		t.Fatalf("non-image upload should not use image block: %v", postBody)
+	}
+}
+
+func TestSlackInteractiveAndSlash(t *testing.T) {
+	srv, fake := newSlackFakeServer(t)
+	cfg := InstanceConfig{Name: "sl", BotToken: "xoxb-a", AppToken: "xapp-b", ConnectionMode: "socket", APIBase: srv.URL + "/api"}
+	s := newPlatformConn(cfg, newPluginAdapter()).(*slackConn)
+	s.botID = "U999"
+
+	s.handleInteractive(context.Background(), map[string]any{
+		"type":    "block_actions",
+		"user":    map[string]any{"id": "U3"},
+		"channel": map[string]any{"id": "C1"},
+		"message": map[string]any{"ts": "1700000010.000"},
+		"actions": []any{map[string]any{
+			"action_id": "approve", "block_id": "blk1", "value": "yes",
+		}},
+	})
+	s.handleInteractive(context.Background(), map[string]any{
+		"type": "view_submission",
+		"user": map[string]any{"id": "U3"},
+		"view": map[string]any{"id": "V1", "callback_id": "feedback_form"},
+	})
+	s.handleSlashCommand(context.Background(), map[string]any{
+		"command": "/deploy", "text": "prod", "user_id": "U1", "channel_id": "C1",
+	})
+	calls := s.a.Poll()
+	if len(calls) != 3 {
+		t.Fatalf("expected 3 notice events, got %d", len(calls))
+	}
+	var notices []map[string]any
+	for _, c := range calls {
+		var p map[string]any
+		_ = json.Unmarshal(c.Payload, &p)
+		ev := asMap(p["event"])
+		if ev["kind"] != "notice" {
+			t.Fatalf("expected notice kind: %v", ev)
+		}
+		notices = append(notices, ev)
+	}
+	if toStr(notices[0]["notice_type"]) != "block_actions" || toStr(notices[0]["text"]) != "yes" || toStr(notices[0]["comment"]) != "approve" || toStr(notices[0]["message_id"]) != "1700000010.000" || toStr(notices[0]["group_id"]) != "C1" {
+		t.Fatalf("bad block_actions notice: %v", notices[0])
+	}
+	if toStr(notices[1]["notice_type"]) != "view_submission" || toStr(notices[1]["text"]) != "feedback_form" || toStr(notices[1]["message_id"]) != "V1" {
+		t.Fatalf("bad view_submission notice: %v", notices[1])
+	}
+	if toStr(notices[2]["notice_type"]) != "slash_command" || toStr(notices[2]["text"]) != "/deploy prod" || toStr(notices[2]["comment"]) != "deploy" || toStr(notices[2]["group_id"]) != "C1" {
+		t.Fatalf("bad slash notice: %v", notices[2])
+	}
+
+	// webhook interactive routing with signature
+	cfg2 := cfg
+	cfg2.ConnectionMode = "webhook"
+	cfg2.SigningSecret = "secret"
+	s2 := newPlatformConn(cfg2, newPluginAdapter()).(*slackConn)
+	s2.botID = "U999"
+	sign := func(body []byte, ts string) string {
+		mac := hmac.New(sha256.New, []byte("secret"))
+		mac.Write([]byte("v0:" + ts + ":"))
+		mac.Write(body)
+		return "v0=" + hex.EncodeToString(mac.Sum(nil))
+	}
+	ts := "1700000000"
+	body := []byte(`{"type":"block_actions","user":{"id":"U1"},"channel":{"id":"C1"},"actions":[{"action_id":"go","value":"v"}]}`)
+	req := httptest.NewRequest(http.MethodPost, defaultWebhookPath, strings.NewReader(string(body)))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Slack-Request-Timestamp", ts)
+	req.Header.Set("X-Slack-Signature", sign(body, ts))
+	rec := httptest.NewRecorder()
+	s2.handleWebhookHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("webhook interactive should 200, got %d", rec.Code)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	got := false
+	for time.Now().Before(deadline) && !got {
+		for _, c := range s2.a.Poll() {
+			var p map[string]any
+			_ = json.Unmarshal(c.Payload, &p)
+			ev := asMap(p["event"])
+			if toStr(ev["notice_type"]) == "block_actions" && toStr(ev["text"]) == "v" {
+				got = true
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !got {
+		t.Fatal("webhook interactive notice not emitted")
+	}
+	fake.mu.Lock()
+	_ = fake
+	fake.mu.Unlock()
 }
 
 func TestSlackWebhookHandler(t *testing.T) {

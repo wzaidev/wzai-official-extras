@@ -12,11 +12,19 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
+
+type lineProfileEntry struct {
+	profile   map[string]any
+	expiresAt int64
+}
 
 type lineReplyToken struct {
 	token     string
@@ -35,6 +43,8 @@ type lineClient struct {
 	destination string
 	replyTokens map[string]lineReplyToken
 	dedup       map[string]int64
+	profileMu   sync.Mutex
+	profiles    map[string]lineProfileEntry
 
 	ln   net.Listener
 	srv  *http.Server
@@ -49,6 +59,7 @@ func newLineClient(cfg InstanceConfig) *lineClient {
 		httpClient:  &http.Client{Timeout: 20 * time.Second},
 		replyTokens: map[string]lineReplyToken{},
 		dedup:       map[string]int64{},
+		profiles:    map[string]lineProfileEntry{},
 		done:        make(chan struct{}),
 	}
 }
@@ -161,6 +172,14 @@ func (c *lineClient) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		if apiEv == nil {
 			continue
 		}
+		if apiEv.UserID != "" && c.cfg.APIBaseURL != "" {
+			if nick := c.profileNickname(apiEv.UserID); nick != "" {
+				apiEv.Sender.Nickname = nick
+			}
+		}
+		if c.cfg.DownloadMedia && ev.Message != nil && ev.Message.ID != "" {
+			c.attachDownloadedMedia(apiEv, ev.Message)
+		}
 		if ev.ReplyToken != "" && ev.ReplyToken != "0000000000000000000000000000000000000000000000000000000000000000" {
 			target := apiEv.GroupID
 			if apiEv.MessageType != "group" {
@@ -233,10 +252,13 @@ func buildLineMessages(m *Message) []map[string]any {
 			return
 		}
 		runes := []rune(text)
-		if len(runes) > 5000 {
-			text = string(runes[:5000])
+		for len(runes) > 5000 {
+			out = append(out, map[string]any{"type": "text", "text": string(runes[:5000])})
+			runes = runes[5000:]
 		}
-		out = append(out, map[string]any{"type": "text", "text": text})
+		if len(runes) > 0 {
+			out = append(out, map[string]any{"type": "text", "text": string(runes)})
+		}
 	}
 	for _, s := range m.Segments {
 		switch s.Type {
@@ -354,6 +376,249 @@ func (c *lineClient) sendMessages(botID, targetID string, replyToken string, mes
 		lastID = fmt.Sprintf("line-%d-%d", time.Now().UnixNano(), start)
 	}
 	return &SentMessage{MessageID: lastID}, nil
+}
+
+func (c *lineClient) getProfile(userID string) (map[string]any, error) {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return nil, errors.New("line: user_id is required")
+	}
+	now := time.Now().Unix()
+	c.profileMu.Lock()
+	if entry, ok := c.profiles[userID]; ok && entry.expiresAt > now {
+		if entry.profile != nil {
+			out := make(map[string]any, len(entry.profile))
+			for k, v := range entry.profile {
+				out[k] = v
+			}
+			c.profileMu.Unlock()
+			return out, nil
+		}
+		c.profileMu.Unlock()
+		return nil, errors.New("line: profile unavailable")
+	}
+	c.profileMu.Unlock()
+	base := strings.TrimRight(c.cfg.APIBaseURL, "/")
+	if base == "" {
+		return nil, errors.New("line: api_base_url is not configured")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
+	defer cancel()
+	endpoint := base + "/v2/bot/profile/" + url.PathEscape(userID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.cfg.ChannelToken)
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("line: GET /v2/bot/profile HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var info struct {
+		UserID        string `json:"userId"`
+		DisplayName   string `json:"displayName"`
+		PictureURL    string `json:"pictureUrl"`
+		StatusMessage string `json:"statusMessage"`
+		Language      string `json:"language"`
+	}
+	if err := json.Unmarshal(body, &info); err != nil {
+		return nil, err
+	}
+	if info.UserID == "" {
+		info.UserID = userID
+	}
+	profile := map[string]any{
+		"user_id":        info.UserID,
+		"nickname":       info.DisplayName,
+		"display_name":   info.DisplayName,
+		"picture_url":    info.PictureURL,
+		"status_message": info.StatusMessage,
+		"language":       info.Language,
+	}
+	ttl := int64(c.cfg.ProfileCacheTTL)
+	if ttl <= 0 {
+		ttl = 300
+	}
+	c.profileMu.Lock()
+	c.profiles[userID] = lineProfileEntry{profile: profile, expiresAt: now + ttl}
+	c.profileMu.Unlock()
+	return profile, nil
+}
+
+func (c *lineClient) profileNickname(userID string) string {
+	profile, err := c.getProfile(userID)
+	if err != nil {
+		return ""
+	}
+	if nick, _ := profile["nickname"].(string); nick != "" {
+		return nick
+	}
+	return ""
+}
+
+func (c *lineClient) getMessageContent(messageID string) ([]byte, string, error) {
+	messageID = strings.TrimSpace(messageID)
+	if messageID == "" {
+		return nil, "", errors.New("line: message_id is required")
+	}
+	base := strings.TrimRight(c.cfg.DataAPIBaseURL, "/")
+	if base == "" {
+		base = strings.TrimRight(c.cfg.APIBaseURL, "/")
+	}
+	if base == "" {
+		base = "https://api-data.line.me"
+	}
+	maxBytes := c.cfg.MaxMediaBytes
+	if maxBytes <= 0 {
+		maxBytes = 10 << 20
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	endpoint := base + "/v2/bot/message/" + url.PathEscape(messageID) + "/content"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.cfg.ChannelToken)
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		return nil, "", fmt.Errorf("line: GET message content HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil {
+		return nil, "", err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, "", fmt.Errorf("line: message content exceeds max_media_bytes %d", maxBytes)
+	}
+	mime := strings.TrimSpace(resp.Header.Get("Content-Type"))
+	if mime == "" {
+		mime = http.DetectContentType(data)
+	}
+	return data, mime, nil
+}
+
+func (c *lineClient) persistMedia(messageID, mime string, data []byte) (string, error) {
+	dir := strings.TrimSpace(c.cfg.MediaDir)
+	if dir == "" {
+		return "", nil
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("line: create media_dir: %w", err)
+	}
+	safeID := strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_':
+			return r
+		default:
+			return '_'
+		}
+	}, messageID)
+	if safeID == "" {
+		safeID = "media"
+	}
+	ext := ".bin"
+	switch strings.ToLower(strings.TrimSpace(strings.Split(mime, ";")[0])) {
+	case "image/jpeg":
+		ext = ".jpg"
+	case "image/png":
+		ext = ".png"
+	case "image/gif":
+		ext = ".gif"
+	case "video/mp4":
+		ext = ".mp4"
+	case "audio/mpeg", "audio/mp4":
+		ext = ".m4a"
+	case "application/pdf":
+		ext = ".pdf"
+	case "text/plain":
+		ext = ".txt"
+	}
+	finalPath := filepath.Join(dir, safeID+ext)
+	tmp, err := os.CreateTemp(dir, safeID+"-*.tmp")
+	if err != nil {
+		return "", fmt.Errorf("line: create temp media: %w", err)
+	}
+	tmpName := tmp.Name()
+	cleanup := func() { _ = os.Remove(tmpName) }
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return "", err
+	}
+	if err := tmp.Close(); err != nil {
+		cleanup()
+		return "", err
+	}
+	if err := os.Rename(tmpName, finalPath); err != nil {
+		cleanup()
+		return "", err
+	}
+	return finalPath, nil
+}
+
+func (c *lineClient) attachDownloadedMedia(apiEv *EventPayload, msg *lineMessage) {
+	kind := strings.ToLower(strings.TrimSpace(msg.Type))
+	switch kind {
+	case "image", "video", "audio", "file":
+	default:
+		return
+	}
+	data, mime, err := c.getMessageContent(msg.ID)
+	if err != nil {
+		c.log("line: download message content failed: " + err.Error())
+		return
+	}
+	att := &Attachment{
+		ID:   msg.ID,
+		Data: data,
+		Mime: mime,
+		Size: int64(len(data)),
+		Name: msg.FileName,
+	}
+	if att.Name == "" {
+		att.Name = msg.ID
+	}
+	if saved, err := c.persistMedia(msg.ID, mime, data); err != nil {
+		c.log("line: persist media failed: " + err.Error())
+	} else if saved != "" {
+		att.File = saved
+	}
+	seg := Segment{
+		Type:   kind,
+		Data:   map[string]string{"provider": "line", "message_id": msg.ID},
+		Attach: att,
+	}
+	if att.File != "" {
+		seg.Data["file"] = att.File
+	}
+	if apiEv.Message == nil {
+		apiEv.Message = &Message{Segments: []Segment{seg}}
+		return
+	}
+	segments := apiEv.Message.Segments
+	replaced := false
+	for i, s := range segments {
+		if s.Type == "text" && strings.EqualFold(strings.TrimSpace(s.Data["text"]), "["+kind+"]") {
+			segments[i] = seg
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		segments = append(segments, seg)
+	}
+	apiEv.Message.Segments = segments
 }
 
 func (c *lineClient) getLoginInfo() (map[string]any, error) {

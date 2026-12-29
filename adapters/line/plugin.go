@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -230,6 +231,38 @@ func (a *pluginAdapter) API(payload []byte) (any, error) {
 			return nil, err
 		}
 		return info, nil
+	case "get_profile":
+		userID := strings.TrimSpace(toStr(params["user_id"]))
+		if userID == "" {
+			userID = strings.TrimSpace(toStr(params["userId"]))
+		}
+		if userID == "" {
+			return nil, errors.New("line: get_profile requires user_id")
+		}
+		return c.getProfile(userID)
+	case "get_message_content":
+		msgID := strings.TrimSpace(toStr(params["message_id"]))
+		if msgID == "" {
+			msgID = strings.TrimSpace(toStr(params["id"]))
+		}
+		if msgID == "" {
+			return nil, errors.New("line: get_message_content requires message_id")
+		}
+		data, mime, err := c.getMessageContent(msgID)
+		if err != nil {
+			return nil, err
+		}
+		saved, err := c.persistMedia(msgID, mime, data)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"message_id": msgID,
+			"mime":       mime,
+			"size":       len(data),
+			"saved_path": saved,
+			"data":       base64.StdEncoding.EncodeToString(data),
+		}, nil
 	case "delete_msg":
 		return nil, errors.New("line: delete_msg is not supported by LINE Messaging API")
 	default:

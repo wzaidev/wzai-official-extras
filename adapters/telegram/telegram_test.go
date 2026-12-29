@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -49,14 +50,20 @@ func newTelegramFakeServer(t *testing.T) (*httptest.Server, *struct {
 			rec.requests = append(rec.requests, req)
 			rec.mu.Unlock()
 			_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":101}}`))
-		case strings.HasSuffix(path, "/bot"+token+"/sendPhoto"):
+		case strings.HasSuffix(path, "/bot"+token+"/sendPhoto"),
+			strings.HasSuffix(path, "/bot"+token+"/sendDocument"),
+			strings.HasSuffix(path, "/bot"+token+"/sendVoice"),
+			strings.HasSuffix(path, "/bot"+token+"/sendVideo"),
+			strings.HasSuffix(path, "/bot"+token+"/sendAnimation"):
+			method := path[strings.LastIndex(path, "/")+1:]
 			if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
 				rec.mu.Lock()
-				rec.requests = append(rec.requests, map[string]any{"multipart": true})
+				rec.requests = append(rec.requests, map[string]any{"multipart": true, "method": method})
 				rec.mu.Unlock()
 			} else {
 				var req map[string]any
 				_ = json.Unmarshal(body, &req)
+				req["method"] = method
 				rec.mu.Lock()
 				rec.requests = append(rec.requests, req)
 				rec.mu.Unlock()
@@ -368,3 +375,159 @@ type BotEmitted struct {
 	BotID    string
 	Nickname string
 }
+
+func TestTelegramWebhookHandler(t *testing.T) {
+	cfg := InstanceConfig{
+		Name:               "tg",
+		TelegramToken:      "123:test-token",
+		APIBase:            "http://127.0.0.1:1/bot",
+		FileBase:           "http://127.0.0.1:1/file/bot",
+		WebhookEnable:      boolPtr(true),
+		WebhookPath:        "/telegram/webhook",
+		WebhookSecretToken: "s3cr3t",
+	}
+	a := newPluginAdapter()
+	conn := &telegramConn{cfg: cfg, a: a, client: http.DefaultClient, roleCache: map[string]roleCacheEntry{}, botID: "999", username: "mybot"}
+
+	update := `{"update_id":7,"message":{"message_id":5,"date":1700000000,"chat":{"id":7,"type":"private"},"from":{"id":7,"username":"alice"},"text":"webhook hello"}}`
+	req := httptest.NewRequest(http.MethodPost, cfg.WebhookPath, strings.NewReader(update))
+	rec := httptest.NewRecorder()
+	conn.handleWebhookHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("missing secret should be 401, got %d", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, cfg.WebhookPath, strings.NewReader(update))
+	req.Header.Set("X-Telegram-Bot-Api-Secret-Token", "s3cr3t")
+	rec = httptest.NewRecorder()
+	conn.handleWebhookHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("valid webhook failed: %d %s", rec.Code, rec.Body.String())
+	}
+	calls := a.Poll()
+	if len(calls) != 1 {
+		t.Fatalf("expected 1 event, got %d", len(calls))
+	}
+	var p map[string]any
+	_ = json.Unmarshal(calls[0].Payload, &p)
+	ev := asMap(p["event"])
+	if toStr(ev["text"]) != "webhook hello" || toStr(ev["message_id"]) != "5" {
+		t.Fatalf("bad webhook event: %v", ev)
+	}
+
+	// oversized body rejected
+	big := bytes.Repeat([]byte("x"), tgWebhookMaxBody+10)
+	req = httptest.NewRequest(http.MethodPost, cfg.WebhookPath, bytes.NewReader(big))
+	req.Header.Set("X-Telegram-Bot-Api-Secret-Token", "s3cr3t")
+	rec = httptest.NewRecorder()
+	conn.handleWebhookHTTP(rec, req)
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized body should be 413, got %d", rec.Code)
+	}
+
+	// GET rejected
+	req = httptest.NewRequest(http.MethodGet, cfg.WebhookPath, nil)
+	rec = httptest.NewRecorder()
+	conn.handleWebhookHTTP(rec, req)
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET should be 405, got %d", rec.Code)
+	}
+
+	// callback_query routed through webhook update
+	a.Poll()
+	cb := `{"update_id":9,"callback_query":{"id":"cb1","from":{"id":7,"username":"alice"},"message":{"message_id":55,"date":1700000001,"chat":{"id":-100,"type":"supergroup","title":"G"}},"data":"btn:ok"}}`
+	req = httptest.NewRequest(http.MethodPost, cfg.WebhookPath, strings.NewReader(cb))
+	req.Header.Set("X-Telegram-Bot-Api-Secret-Token", "s3cr3t")
+	rec = httptest.NewRecorder()
+	conn.handleWebhookHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("callback webhook failed: %d", rec.Code)
+	}
+	calls = a.Poll()
+	if len(calls) != 1 {
+		t.Fatalf("expected callback event, got %d", len(calls))
+	}
+	p = nil
+	_ = json.Unmarshal(calls[0].Payload, &p)
+	ev = asMap(p["event"])
+	if toStr(ev["kind"]) != "notice" || toStr(ev["notice_type"]) != "callback_query" || toStr(ev["comment"]) != "btn:ok" || toStr(ev["message_id"]) != "55" {
+		t.Fatalf("bad callback event: %v", ev)
+	}
+
+	// validation
+	if err := validateInstance(InstanceConfig{Name: "x", TelegramToken: "t", APIBase: defaultTelegramBase, FileBase: defaultTelegramFile, WebhookEnable: boolPtr(true), WebhookPort: 70000, WebhookHost: "127.0.0.1", WebhookPath: "/x", TextFormat: "plain"}, 0, map[string]int{}); err == nil || !strings.Contains(err.Error(), "webhook_port") {
+		t.Fatalf("bad webhook port should fail: %v", err)
+	}
+}
+
+func TestTelegramMediaAndMarkdownV2(t *testing.T) {
+	cfg := InstanceConfig{Name: "tg", TelegramToken: "123:test-token", APIBase: "http://127.0.0.1:1/bot", FileBase: "http://127.0.0.1:1/file/bot", TextFormat: "markdownv2"}
+	srv, rec := newTelegramFakeServer(t)
+	cfg.APIBase = srv.URL + "/bot"
+	cfg.FileBase = srv.URL + "/file/bot"
+	a := newPluginAdapter()
+	conn := &telegramConn{cfg: cfg, a: a, client: srv.Client(), roleCache: map[string]roleCacheEntry{}, botID: "999", username: "mybot"}
+
+	msg := &tgMessage{
+		MessageID: 88, Date: 1700000010,
+		Chat:      tgChat{ID: 7, Type: "private"},
+		From:      &tgUser{ID: 7, Username: "alice"},
+		Document:  &tgFile{FileID: "doc1", FileName: "report.pdf", MimeType: "application/pdf", FileSize: 123},
+		Voice:     &tgFile{FileID: "v1", MimeType: "audio/ogg", Duration: 4},
+		Video:     &tgFile{FileID: "vid1", FileName: "clip.mp4", MimeType: "video/mp4", Width: 640, Height: 480},
+		Animation: &tgFile{FileID: "gif1", FileName: "a.gif", MimeType: "image/gif"},
+	}
+	ev := conn.convertMessage(context.Background(), msg)
+	if ev == nil {
+		t.Fatal("nil event")
+	}
+	var segTypes []string
+	for _, s := range ev.Message.Segments {
+		segTypes = append(segTypes, s.Type)
+	}
+	if strings.Join(segTypes, ",") != "file,record,video,animation" {
+		t.Fatalf("unexpected media segments: %v", segTypes)
+	}
+	doc := ev.Message.Segments[0]
+	if doc.Data["name"] != "report.pdf" || doc.Data["mime"] != "application/pdf" || doc.Data["url"] == "" || doc.Attach == nil || doc.Attach.Size != 123 {
+		t.Fatalf("bad document segment: %+v", doc)
+	}
+	if ev.RawMessage != "[attachment]" {
+		t.Fatalf("raw message fallback = %q", ev.RawMessage)
+	}
+
+	// outbound markdownv2 escaping and file/voice/video media sends
+	out, err := parseOutgoingMessage(json.RawMessage(`{"segments":[
+		{"type":"text","data":{"text":"hello.world! (x)"}},
+		{"type":"file","data":{"url":"https://example.com/a.pdf","name":"a.pdf"}},
+		{"type":"record","data":{},"attachment":{"data":"T0dH","name":"v.ogg","mime":"audio/ogg"}},
+		{"type":"video","data":{"file":"file-video"}}
+	]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent, err := conn.send(context.Background(), MessageTarget{Type: "private", UserID: "7"}, out)
+	if err != nil || sent.MessageID == "" {
+		t.Fatalf("send failed: %v %+v", err, sent)
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if len(rec.requests) < 4 {
+		t.Fatalf("expected 4 requests, got %d %v", len(rec.requests), rec.requests)
+	}
+	first := rec.requests[0]
+	if first["parse_mode"] != "MarkdownV2" || first["text"] != `hello\.world\! \(x\)` {
+		t.Fatalf("bad markdownv2 message: %v", first)
+	}
+	if rec.requests[1]["method"] != "sendDocument" || rec.requests[1]["document"] != "https://example.com/a.pdf" {
+		t.Fatalf("bad document send: %v", rec.requests[1])
+	}
+	if rec.requests[2]["method"] != "sendVoice" || rec.requests[2]["multipart"] != true {
+		t.Fatalf("bad voice send: %v", rec.requests[2])
+	}
+	if rec.requests[3]["method"] != "sendVideo" || rec.requests[3]["video"] != "file-video" {
+		t.Fatalf("bad video send: %v", rec.requests[3])
+	}
+}
+
+func boolPtr(v bool) *bool { return &v }

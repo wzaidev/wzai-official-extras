@@ -18,8 +18,10 @@ import (
 )
 
 var (
-	larkHTTPTimeout   = 30 * time.Second
-	larkMaxImageBytes = int64(10 << 20)
+	larkHTTPTimeout    = 30 * time.Second
+	larkMaxImageBytes  = int64(10 << 20)
+	larkMaxFileBytes   = int64(30 << 20)
+	larkWSEndpointPath = "/callback/ws/endpoint"
 )
 
 type SentMessage struct {
@@ -36,6 +38,9 @@ type larkClient struct {
 
 	chatsMu      sync.Mutex
 	privateChats map[string]string
+
+	userMu    sync.Mutex
+	userCache map[string]larkUserCacheEntry
 }
 
 func newLarkClient(cfg InstanceConfig) *larkClient {
@@ -43,6 +48,7 @@ func newLarkClient(cfg InstanceConfig) *larkClient {
 		cfg:          cfg,
 		http:         &http.Client{Timeout: larkHTTPTimeout},
 		privateChats: map[string]string{},
+		userCache:    map[string]larkUserCacheEntry{},
 	}
 }
 
@@ -365,9 +371,9 @@ func (c *larkClient) sendMessage(ctx context.Context, target SendTarget, msg *Ou
 	if msg == nil || len(msg.Segments) == 0 {
 		return nil, errors.New("lark: message is required")
 	}
-	text, replyID, images := buildLarkText(msg.Segments)
-	if text == "" && len(images) == 0 {
-		return nil, errors.New("lark: message has no text or supported image")
+	text, replyID, images, files := collectLarkOutgoing(msg.Segments)
+	if text == "" && len(images) == 0 && len(files) == 0 {
+		return nil, errors.New("lark: message has no text or supported media")
 	}
 	targetType := target.Type
 	if targetType == "" {
@@ -401,7 +407,13 @@ func (c *larkClient) sendMessage(ctx context.Context, target SendTarget, msg *Ou
 	for _, img := range images {
 		key := img.key
 		if key == "" {
-			data, err := c.downloadImage(ctx, img.url)
+			var data []byte
+			var err error
+			if img.base64 != "" || img.file != "" || (img.url != "" && !strings.HasPrefix(img.url, "http://") && !strings.HasPrefix(img.url, "https://")) {
+				data, _, err = c.resolveMediaBytes(ctx, img.base64, img.file, img.url, img.mime, larkMaxImageBytes)
+			} else {
+				data, err = c.downloadImage(ctx, img.url)
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -412,6 +424,29 @@ func (c *larkClient) sendMessage(ctx context.Context, target SendTarget, msg *Ou
 		}
 		content, _ := json.Marshal(map[string]string{"image_key": key})
 		id, err := c.sendContent(ctx, "image", string(content), replyID, receiveIDType, receiveID, fallbackChatID)
+		if err != nil {
+			return nil, err
+		}
+		lastID = id
+	}
+	for _, f := range files {
+		key := f.key
+		name := strings.TrimSpace(f.name)
+		if name == "" {
+			name = firstNonEmpty(larkFileNameFromURL(f.url), "file.bin")
+		}
+		if key == "" {
+			data, _, err := c.resolveMediaBytes(ctx, f.base64, f.file, f.url, f.mime, larkMaxFileBytes)
+			if err != nil {
+				return nil, err
+			}
+			key, err = c.uploadFile(ctx, data, name, larkFileTypeFor(name, f.kind))
+			if err != nil {
+				return nil, err
+			}
+		}
+		content, _ := json.Marshal(map[string]string{"file_key": key})
+		id, err := c.sendContent(ctx, f.kind, string(content), replyID, receiveIDType, receiveID, fallbackChatID)
 		if err != nil {
 			return nil, err
 		}

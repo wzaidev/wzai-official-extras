@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -242,6 +243,10 @@ func (a *pluginAdapter) API(payload []byte) (any, error) {
 		return nil, err
 	}
 	online, nickname, selfID := in.status()
+	params := map[string]any{}
+	if len(req.Params) > 0 && strings.TrimSpace(string(req.Params)) != "null" {
+		_ = json.Unmarshal(req.Params, &params)
+	}
 	switch strings.ToLower(strings.TrimSpace(req.Action)) {
 	case "get_status":
 		return map[string]any{
@@ -253,6 +258,27 @@ func (a *pluginAdapter) API(payload []byte) (any, error) {
 			"connected":  online,
 			"robot_code": in.cfg.robotCode(),
 		}, nil
+	case "download_media", "download_robot_media":
+		code := firstNonEmpty(dingtalkStrParam(params, "download_code"), dingtalkStrParam(params, "downloadCode"))
+		fileKey := firstNonEmpty(dingtalkStrParam(params, "file_key"), dingtalkStrParam(params, "fileKey"))
+		robotCode := firstNonEmpty(dingtalkStrParam(params, "robot_code"), dingtalkStrParam(params, "robotCode"), in.cfg.robotCode())
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		downloadURL, err := in.client.downloadRobotMediaURL(ctx, code, fileKey, robotCode)
+		if err != nil {
+			return nil, err
+		}
+		result := map[string]any{"ok": true, "url": downloadURL, "download_url": downloadURL}
+		if dingtalkBoolParam(params, "include_bytes", true) || dingtalkBoolParam(params, "include_base64", true) {
+			raw, mime, err := in.client.fetchMediaURL(ctx, downloadURL, in.cfg.mediaMaxBytes())
+			if err != nil {
+				return nil, err
+			}
+			result["size"] = len(raw)
+			result["mime"] = mime
+			result["base64"] = base64.StdEncoding.EncodeToString(raw)
+		}
+		return result, nil
 	case "get_login_info":
 		return map[string]any{
 			"bot_id":     in.botID,

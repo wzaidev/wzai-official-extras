@@ -79,6 +79,12 @@ type EventPayload struct {
 	IsToMe      bool       `json:"is_to_me,omitempty"`
 	At          []string   `json:"at,omitempty"`
 	QuoteID     string     `json:"quote_id,omitempty"`
+
+	NoticeType  string `json:"notice_type,omitempty"`
+	RequestType string `json:"request_type,omitempty"`
+	OperatorID  string `json:"operator_id,omitempty"`
+	Flag        string `json:"flag,omitempty"`
+	Comment     string `json:"comment,omitempty"`
 }
 
 type InstanceInfo struct {

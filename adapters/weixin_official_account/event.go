@@ -13,8 +13,18 @@ func convertOfficialMessage(cfg InstanceConfig, msg officialMessageXML, now time
 		return nil
 	}
 	msgType := strings.ToLower(strings.TrimSpace(msg.MsgType))
+	nowUnix := now.Unix()
+	createTime := int64(0)
+	if raw := strings.TrimSpace(msg.CreateTime); raw != "" {
+		if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n > 0 {
+			createTime = n
+		}
+	}
+	if createTime <= 0 {
+		createTime = nowUnix
+	}
 	if msgType == "event" {
-		return nil
+		return convertOfficialEvent(cfg, msg, from, createTime, now)
 	}
 	segments := make([]Segment, 0, 2)
 	var text string
@@ -65,15 +75,7 @@ func convertOfficialMessage(cfg InstanceConfig, msg officialMessageXML, now time
 	if messageID == "" {
 		messageID = fmt.Sprintf("wxoa-%s-%d", from, now.UnixNano())
 	}
-	ts := int64(0)
-	if raw := strings.TrimSpace(msg.CreateTime); raw != "" {
-		if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n > 0 {
-			ts = n
-		}
-	}
-	if ts <= 0 {
-		ts = now.Unix()
-	}
+	ts := createTime
 	return &EventPayload{
 		Kind:        "message",
 		Type:        "message.private",
@@ -91,4 +93,69 @@ func convertOfficialMessage(cfg InstanceConfig, msg officialMessageXML, now time
 		},
 		Message: &Message{Segments: segments, Raw: text},
 	}
+}
+
+// convertOfficialEvent converts subscribe/unsubscribe/CLICK/SCAN/LOCATION and
+// other official-account event pushes into notice events. The raw event name is
+// preserved in notice_type; EventKey goes to sub_type and comment.
+func convertOfficialEvent(cfg InstanceConfig, msg officialMessageXML, from string, createTime int64, now time.Time) *EventPayload {
+	event := strings.TrimSpace(msg.Event)
+	if event == "" {
+		event = "unknown"
+	}
+	lower := strings.ToLower(event)
+	text := "[" + lower + "事件]"
+	detail := strings.TrimSpace(msg.EventKey)
+	if lower == "location" && (msg.Label != "" || msg.Latitude != "" || msg.Longitude != "") {
+		text = "[位置]"
+		if msg.Label != "" {
+			text += " " + msg.Label
+		}
+		detail = strings.TrimSpace(msg.Latitude + "," + msg.Longitude)
+	}
+	segments := []Segment{{
+		Type: "text",
+		Data: map[string]string{
+			"text":      text,
+			"event":     event,
+			"event_key": msg.EventKey,
+			"ticket":    msg.Ticket,
+			"lat":       msg.Latitude,
+			"lng":       msg.Longitude,
+			"label":     msg.Label,
+			"kind":      "event",
+		},
+	}}
+	messageID := fmt.Sprintf("wxoa-event-%s-%s-%d", from, lower, createTime)
+	if msg.MsgID != "" {
+		messageID = msg.MsgID
+	}
+	subType := ""
+	if msg.EventKey != "" {
+		subType = msg.EventKey
+	} else if msg.Ticket != "" {
+		subType = msg.Ticket
+	}
+	sender := SenderInfo{UserID: from, Nickname: from}
+	ev := &EventPayload{
+		Kind:        "notice",
+		Type:        "notice." + lower,
+		Adapter:     adapterName,
+		BotID:       cfg.Name.String(),
+		Time:        createTime,
+		MessageType: "private",
+		SubType:     subType,
+		UserID:      from,
+		MessageID:   messageID,
+		Text:        text,
+		RawMessage:  text,
+		Sender:      sender,
+		Message:     &Message{Segments: segments, Raw: text},
+		NoticeType:  lower,
+		Comment:     detail,
+		Flag:        msg.Ticket,
+	}
+	// Unused variable guard is avoided by using now in the fallback MessageID.
+	_ = now
+	return ev
 }

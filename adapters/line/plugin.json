@@ -2,12 +2,24 @@
   "id": "line",
   "name": "LINE Messaging API",
   "description": "LINE Messaging API adapter: receives signed webhook events (HMAC-SHA256 X-Line-Signature) and sends replies/pushes through the LINE REST API. Ported from AstrBot line.",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "kind": "adapter",
   "license": "AGPL-3.0-or-later",
   "author": "wzaidev",
-  "permissions": ["adapter", "events", "log", "send_message", "network"],
-  "tags": ["line", "webhook", "messaging-api", "adapter", "astrbot-port"],
+  "permissions": [
+    "adapter",
+    "events",
+    "log",
+    "send_message",
+    "network"
+  ],
+  "tags": [
+    "line",
+    "webhook",
+    "messaging-api",
+    "adapter",
+    "astrbot-port"
+  ],
   "homepage": "https://github.com/wzaidev/wzai-official-extras/tree/main/adapters/line",
   "build": {
     "package": ".",
@@ -16,20 +28,94 @@
   "schema": {
     "adapter_fields": [],
     "instance_fields": [
-      {"key": "name", "label": "Instance name", "type": "text", "placeholder": "line", "description": "Unique instance name; also used as the adapter bot_id."},
-      {"key": "channel_token", "label": "Channel access token", "type": "secret", "required": true, "description": "LINE Messaging API channel access token (alias: channel_access_token)."},
-      {"key": "channel_secret", "label": "Channel secret", "type": "secret", "required": true, "description": "Used to verify X-Line-Signature webhook HMAC-SHA256."},
-      {"key": "host", "label": "Webhook listen host", "type": "text", "default": "127.0.0.1"},
-      {"key": "port", "label": "Webhook listen port", "type": "number", "default": 8080},
-      {"key": "path", "label": "Webhook path", "type": "text", "default": "/line/webhook"},
-      {"key": "api_base_url", "label": "LINE API base URL", "type": "text", "default": "https://api.line.me"}
+      {
+        "key": "name",
+        "label": "Instance name",
+        "type": "text",
+        "placeholder": "line",
+        "description": "Unique instance name; also used as the adapter bot_id."
+      },
+      {
+        "key": "channel_token",
+        "label": "Channel access token",
+        "type": "secret",
+        "required": true,
+        "description": "LINE Messaging API channel access token (alias: channel_access_token)."
+      },
+      {
+        "key": "channel_secret",
+        "label": "Channel secret",
+        "type": "secret",
+        "required": true,
+        "description": "Used to verify X-Line-Signature webhook HMAC-SHA256."
+      },
+      {
+        "key": "host",
+        "label": "Webhook listen host",
+        "type": "text",
+        "default": "127.0.0.1"
+      },
+      {
+        "key": "port",
+        "label": "Webhook listen port",
+        "type": "number",
+        "default": 8080
+      },
+      {
+        "key": "path",
+        "label": "Webhook path",
+        "type": "text",
+        "default": "/line/webhook"
+      },
+      {
+        "key": "api_base_url",
+        "label": "LINE API base URL",
+        "type": "text",
+        "default": "https://api.line.me"
+      },
+      {
+        "key": "data_api_base_url",
+        "label": "LINE data API base URL",
+        "type": "text",
+        "default": "https://api-data.line.me",
+        "description": "Used for GET /v2/bot/message/{id}/content media downloads."
+      },
+      {
+        "key": "download_media",
+        "label": "Auto-download inbound media",
+        "type": "switch",
+        "default": false,
+        "description": "Download image/video/audio/file content when a webhook event arrives."
+      },
+      {
+        "key": "media_dir",
+        "label": "Media storage directory",
+        "type": "text",
+        "description": "Optional local directory for downloaded media (empty disables disk persistence)."
+      },
+      {
+        "key": "max_media_bytes",
+        "label": "Max media bytes",
+        "type": "number",
+        "default": 10485760,
+        "description": "Maximum downloaded media size in bytes (1..67108864)."
+      },
+      {
+        "key": "profile_cache_ttl",
+        "label": "Profile cache TTL (s)",
+        "type": "number",
+        "default": 300
+      }
     ],
     "instance_default": {
       "name": "line",
       "host": "127.0.0.1",
       "port": 8080,
       "path": "/line/webhook",
-      "api_base_url": "https://api.line.me"
+      "api_base_url": "https://api.line.me",
+      "data_api_base_url": "https://api-data.line.me",
+      "max_media_bytes": 10485760,
+      "profile_cache_ttl": 300
     }
   }
 }

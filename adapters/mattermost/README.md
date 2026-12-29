@@ -25,19 +25,28 @@ grant the sensitive `network` permission before start.
 ## Ported scope
 
 - REST v4 login via `GET /users/me`, WebSocket
-  `ws(s)://<url>/api/v4/websocket` with `authentication_challenge`.
+  `ws(s)://<url>/api/v4/websocket` with `authentication_challenge`, heartbeat
+  ping/pong with read deadlines, read-limit guarding and reconnect loop.
 - Inbound `posted` events: ignores system posts (`post.type` non-empty), own
   messages (`user_id` == bot id), and duplicate post ids (5 minute cache);
   channel vs direct (`channel_type == "D"`), channel display name, sender
   nickname from `sender_name`, text with `@botUsername` mention converted to
-  at segment (and removed from text), reply via `root_id`, image attachments
-  resolved via `GET /files/{id}/info`; sender role from
+  at segment (and removed from text), reply via `root_id` (preserved on
+  outbound as `root_id`), image attachments and non-image file attachments
+  resolved via `GET /files/{id}/info` into `image`/`file` segments with
+  URL/name/mime/size metadata; sender role from
   `GET /channels/{id}/members/{user_id}` (`channel_owner`→owner,
   `channel_admin`/`team_admin`/`system_admin`→admin, otherwise `member`;
   cached 5 min, defaults to `member` on error).
+- Inbound post edits/deletions (`post_edited`/`post_deleted`) emit
+  `kind:"notice"` events with `notice_type:"message_update"` (new text in
+  `text`) and `notice_type:"message_delete"`; `reaction_added`/
+  `reaction_removed` emit notices with target post id in `message_id` and
+  emoji name in `comment`/`text`.
 - Outbound `adapter.send`: text, at (`@name`, `@all`), reply (`root_id`),
-  images by URL or bytes uploaded via multipart `POST /files`; private
-  targets open a direct channel via `POST /channels/direct` (cached).
+  images and non-image files/video/audio by URL or bytes uploaded via
+  multipart `POST /files`; private targets open a direct channel via
+  `POST /channels/direct` (cached).
 - `adapter.api`: `get_status`, `get_login_info`; other actions return
   `not supported`.
 - `adapter.poll` drains `adapter.emit` calls; `adapter.instances` reports
@@ -45,9 +54,10 @@ grant the sensitive `network` permission before start.
 
 ## Not implemented / limits
 
-- No buttons/actions/webhooks, reactions, files other than images (non-image
-  attachments are skipped), post editing/deletion, threads listing, team
-  management, or local file-path uploads.
+- No buttons/actions/webhooks, threads listing, team management, local
+  file-path uploads, downloading inbound file bytes (segments carry metadata
+  and the authenticated `/api/v4/files/{id}` URL only), or outbound post
+  editing/deletion/reactions.
 - `mattermost_team` is accepted and stored for compatibility but not used by
   the REST v4 calls implemented here.
 - `adapter.api` has no platform-specific Mattermost calls (returns

@@ -1,6 +1,11 @@
 package main
 
 import (
+	"bufio"
+	"context"
+	"crypto/hmac"
+	"crypto/sha1"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -555,4 +560,394 @@ func TestEmitQueueBounded(t *testing.T) {
 	if res := decodeMap(t, handleCall("adapter.poll", "")); res["host"] == nil {
 		t.Fatalf("adapter.poll missing host: %v", res)
 	}
+}
+
+func TestOnebotExtraSegmentsAndCQConversion(t *testing.T) {
+	raw := []byte(`{
+		"post_type":"message","message_type":"private","time":1700000000,"self_id":100,"user_id":200,"message_id":401,
+		"sender":{"user_id":200,"nickname":"bob"},
+		"message":[
+			{"type":"face","data":{"id":"14"}},
+			{"type":"record","data":{"file":"https://e/a.amr"}},
+			{"type":"video","data":{"file":"https://e/v.mp4"}},
+			{"type":"file","data":{"file":"https://e/f.pdf","name":"f.pdf"}},
+			{"type":"forward","data":{"id":"fw-1"}},
+			{"type":"text","data":{"text":" hi"}}
+		]
+	}`)
+	ev := convertOnebotEvent(raw, "", 1800000000)
+	if ev == nil || ev.Message == nil {
+		t.Fatal("nil event")
+	}
+	wantTypes := []string{"face", "record", "video", "file", "forward", "text"}
+	if len(ev.Message.Segments) != len(wantTypes) {
+		t.Fatalf("segments: %+v", ev.Message.Segments)
+	}
+	for i, want := range wantTypes {
+		if ev.Message.Segments[i].Type != want {
+			t.Fatalf("segment %d type=%s want=%s", i, ev.Message.Segments[i].Type, want)
+		}
+	}
+	if ev.Message.Segments[0].Data["id"] != "14" || ev.Message.Segments[1].Data["url"] != "https://e/a.amr" ||
+		ev.Message.Segments[2].Data["file"] != "https://e/v.mp4" || ev.Message.Segments[3].Data["name"] != "f.pdf" ||
+		ev.Message.Segments[4].Data["id"] != "fw-1" {
+		t.Fatalf("bad segment data: %+v", ev.Message.Segments)
+	}
+	if ev.Text != "[face][record][video][file][forward] hi" {
+		t.Fatalf("bad text: %q", ev.Text)
+	}
+
+	// CQ string parsing with richer segments.
+	cq := `[CQ:face,id=14][CQ:record,file=https://e/a.amr][CQ:video,file=https://e/v.mp4][CQ:file,file=https://e/f.pdf,name=f.pdf][CQ:forward,id=fw-1]ok`
+	segs, _, ok := parseCQString(cq)
+	if !ok || len(segs) != 6 || segs[0].Type != "face" || segs[1].Type != "record" || segs[2].Type != "video" || segs[3].Type != "file" || segs[4].Type != "forward" || segs[5].Type != "text" {
+		t.Fatalf("bad CQ parse: %+v", segs)
+	}
+
+	// Outbound conversion: segment array and CQ string with escaping.
+	m := &Message{Segments: []Segment{
+		{Type: "text", Data: map[string]string{"text": "a[b]&c"}},
+		{Type: "face", Data: map[string]string{"id": "14"}},
+		{Type: "record", Attach: &Attachment{Data: []byte("rec"), Name: "a.amr"}},
+		{Type: "video", Data: map[string]string{"file": "https://e/v.mp4"}},
+		{Type: "file", Attach: &Attachment{URL: "https://e/f.pdf?x=1&y=2", Name: "f.pdf"}},
+		{Type: "forward", Data: map[string]string{"id": "fw-1"}},
+		{Type: "reply", Data: map[string]string{"id": "99"}},
+	}}
+	arr := toOnebotSegments(m)
+	types := []string{}
+	for _, s := range arr {
+		types = append(types, s["type"].(string))
+	}
+	if strings.Join(types, ",") != "text,face,record,video,file,forward,reply" {
+		t.Fatalf("bad outbound types: %v", types)
+	}
+	if arr[2]["data"].(map[string]any)["file"] != "base64://cmVj" {
+		t.Fatalf("bad record data: %v", arr[2])
+	}
+	cqOut := toOnebotCQMessage(m)
+	want := "a&#91;b&#93;&amp;c[CQ:face,id=14][CQ:record,file=base64://cmVj,name=a.amr][CQ:video,file=https://e/v.mp4][CQ:file,file=https://e/f.pdf?x=1&amp;y=2,name=f.pdf][CQ:forward,id=fw-1][CQ:reply,id=99]"
+	if cqOut != want {
+		t.Fatalf("CQ out mismatch:\n got %s\nwant %s", cqOut, want)
+	}
+
+	// message_format=string sends CQ string over OneBot API.
+	var sentParams map[string]any
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		sentParams = nil
+		_ = json.Unmarshal(raw, &sentParams)
+		_, _ = w.Write([]byte(`{"status":"ok","retcode":0,"data":{"message_id":42}}`))
+	}))
+	defer apiSrv.Close()
+	cfg := InstanceConfig{Name: "ob", Protocol: protocolHTTP, Host: "127.0.0.1", Port: 1, Path: "/onebot", APIBaseURL: apiSrv.URL, MessageFormat: "string"}
+	normalizeInstance(&cfg, 0)
+	a := newPluginAdapter()
+	rt := newOnebotRuntime(cfg, a)
+	sess := newOnebotSession(rt, nil)
+	sess.canAPI = true
+	a.sessions[sess] = struct{}{}
+	a.runtimes = []*onebotRuntime{rt}
+	a.started = true
+	sent, err := a.Send([]byte(`{"target":{"type":"private","user_id":"200"},"message":{"segments":[{"type":"text","data":{"text":"hi [x]"}},{"type":"face","data":{"id":"1"}}]}}`))
+	if err != nil {
+		t.Fatalf("send string: %v", err)
+	}
+	if sent.MessageID != "42" || sentParams["message"] != "hi &#91;x&#93;[CQ:face,id=1]" {
+		t.Fatalf("bad string send: id=%+v params=%v", sent, sentParams)
+	}
+}
+
+func TestOnebotSignatureHTTPAndSSE(t *testing.T) {
+	if !verifyOnebotSignature("", []byte("x"), "") {
+		t.Fatal("empty secret should disable signature check")
+	}
+	body := []byte(`{"post_type":"message"}`)
+	mac := hmac.New(sha1.New, []byte("sec"))
+	mac.Write(body)
+	sig := "sha1=" + hex.EncodeToString(mac.Sum(nil))
+	if !verifyOnebotSignature("sec", body, sig) || verifyOnebotSignature("sec", body, "sha1=deadbeef") {
+		t.Fatal("signature verification failed")
+	}
+
+	cfg := InstanceConfig{Name: "ob", Protocol: protocolHTTP, Host: "127.0.0.1", Port: 1, Path: "/onebot", SSEPath: "/events", Token: "tok", Secret: "sec"}
+	normalizeInstance(&cfg, 0)
+	a := newPluginAdapter()
+	r := newOnebotRuntime(cfg, a)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/onebot", r.handleHTTPEvent)
+	mux.HandleFunc("/events", r.handleEventsSSE)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	// SSE requires token.
+	if resp, _ := http.Get(srv.URL + "/events"); resp.StatusCode != 401 {
+		t.Fatalf("expected 401 SSE, got %d", resp.StatusCode)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/events", nil)
+	req.Header.Set("Authorization", "Bearer tok")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	reader := bufio.NewReader(resp.Body)
+	readUntil := func(substr string) string {
+		var acc strings.Builder
+		for {
+			line, err := reader.ReadString('\n')
+			if err != nil {
+				t.Fatalf("sse read failed before %q: %v (%q)", substr, err, acc.String())
+			}
+			acc.WriteString(line)
+			if strings.Contains(acc.String(), substr) {
+				return acc.String()
+			}
+		}
+	}
+	readUntil("event: connected")
+
+	eventBody := []byte(`{"post_type":"message","message_type":"private","time":1700000000,"self_id":42,"user_id":7,"message_id":9,"sender":{"user_id":7,"nickname":"u"},"message":[{"type":"text","data":{"text":"over sse"}}]}`)
+	mac = hmac.New(sha1.New, []byte("sec"))
+	mac.Write(eventBody)
+	eventSig := "sha1=" + hex.EncodeToString(mac.Sum(nil))
+
+	// Bad signature rejected.
+	badReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/onebot", strings.NewReader(string(eventBody)))
+	badReq.Header.Set("Authorization", "Bearer tok")
+	badReq.Header.Set("X-Signature", "sha1=00")
+	badResp, err := http.DefaultClient.Do(badReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = badResp.Body.Close()
+	if badResp.StatusCode != 401 {
+		t.Fatalf("expected 401 bad signature, got %d", badResp.StatusCode)
+	}
+	okReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/onebot", strings.NewReader(string(eventBody)))
+	okReq.Header.Set("Authorization", "Bearer tok")
+	okReq.Header.Set("X-Signature", eventSig)
+	okResp, err := http.DefaultClient.Do(okReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = okResp.Body.Close()
+	if okResp.StatusCode != 204 {
+		t.Fatalf("expected 204, got %d", okResp.StatusCode)
+	}
+	chunk := readUntil("over sse")
+	if !strings.Contains(chunk, "data: ") || !strings.Contains(chunk, `"self_id":42`) {
+		t.Fatalf("bad SSE event: %q", chunk)
+	}
+	// Event also queued to host.
+	deadline := time.Now().Add(2 * time.Second)
+	seen := false
+	for time.Now().Before(deadline) && !seen {
+		for _, call := range a.Poll() {
+			if strings.Contains(string(call.Payload), `"action":"event"`) && strings.Contains(string(call.Payload), "over sse") {
+				seen = true
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !seen {
+		t.Fatal("SSE HTTP event not emitted")
+	}
+}
+
+func TestOnebotMemberCacheAndDegrade(t *testing.T) {
+	var mu sync.Mutex
+	calls := 0
+	fail := false
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls++
+		shouldFail := fail
+		mu.Unlock()
+		if shouldFail {
+			w.WriteHeader(500)
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		var params map[string]any
+		_ = json.Unmarshal(raw, &params)
+		if r.URL.Path != "/get_group_member_info" || params["group_id"] != float64(300) || params["user_id"] != float64(200) {
+			t.Errorf("bad member params: path=%s %v", r.URL.Path, params)
+		}
+		_, _ = w.Write([]byte(`{"status":"ok","retcode":0,"data":{"group_id":300,"user_id":200,"nickname":"Alice","card":"Al","role":"admin"}}`))
+	}))
+	defer apiSrv.Close()
+	cfg := InstanceConfig{Name: "ob", Protocol: protocolHTTP, Host: "127.0.0.1", Port: 1, Path: "/onebot", APIBaseURL: apiSrv.URL, MemberCacheTTL: 60}
+	normalizeInstance(&cfg, 0)
+	a := newPluginAdapter()
+	r := newOnebotRuntime(cfg, a)
+	sess := newOnebotSession(r, nil)
+	sess.canAPI = true
+	a.sessions[sess] = struct{}{}
+	a.runtimes = []*onebotRuntime{r}
+	a.started = true
+
+	info, degraded, err := r.groupMemberInfo(sess, "300", "200")
+	if err != nil || degraded || info["role"] != "admin" || info["nickname"] != "Alice" {
+		t.Fatalf("bad lookup: info=%v degraded=%v err=%v", info, degraded, err)
+	}
+	if _, _, err := r.groupMemberInfo(sess, "300", "200"); err != nil || calls != 1 {
+		t.Fatalf("cache not used: calls=%d err=%v", calls, err)
+	}
+	// API action uses cache.
+	apiRes, err := a.API([]byte(`{"action":"get_group_member_info","params":{"group_id":300,"user_id":200}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	am := apiRes.(map[string]any)
+	if am["role"] != "admin" || am["degraded"] != false || calls != 1 {
+		t.Fatalf("bad API member: %v calls=%d", am, calls)
+	}
+	// Failure degrades to member.
+	mu.Lock()
+	fail = true
+	mu.Unlock()
+	info2, degraded2, err := r.groupMemberInfo(sess, "300", "201")
+	if err != nil || !degraded2 || info2["role"] != "member" {
+		t.Fatalf("bad degrade: info=%v degraded=%v err=%v", info2, degraded2, err)
+	}
+}
+
+func TestOnebotReverseRoleSeparation(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+
+	a := newPluginAdapter()
+	raw, _ := json.Marshal(map[string]any{"instances": []map[string]any{{
+		"name": "ob1", "protocol": "ws-reverse", "host": "127.0.0.1", "port": port, "path": "/ws", "token": "rtok",
+	}}})
+	if err := a.Start(raw); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	wsURL := fmt.Sprintf("ws://127.0.0.1:%d/ws", port)
+
+	// Event-only connection: receives no API calls.
+	evHeader := http.Header{}
+	evHeader.Set("Authorization", "Bearer rtok")
+	evHeader.Set("X-Self-ID", "200")
+	evHeader.Set("X-Client-Role", "Event")
+	evWS, _, err := websocket.DefaultDialer.Dial(wsURL, evHeader)
+	if err != nil {
+		t.Fatalf("dial event ws: %v", err)
+	}
+	defer evWS.Close()
+	var evWriteMu sync.Mutex
+	sendEv := func(v any) error { evWriteMu.Lock(); defer evWriteMu.Unlock(); return evWS.WriteJSON(v) }
+	evActionSeen := make(chan string, 4)
+	go func() {
+		for {
+			var m map[string]any
+			if err := evWS.ReadJSON(&m); err != nil {
+				close(evActionSeen)
+				return
+			}
+			if action, _ := m["action"].(string); action != "" {
+				evActionSeen <- action
+			}
+		}
+	}()
+
+	// API-only connection: answers login + send actions.
+	apiHeader := http.Header{}
+	apiHeader.Set("Authorization", "Bearer rtok")
+	apiHeader.Set("X-Self-ID", "200")
+	apiHeader.Set("X-Client-Role", "API")
+	apiWS, _, err := websocket.DefaultDialer.Dial(wsURL, apiHeader)
+	if err != nil {
+		t.Fatalf("dial api ws: %v", err)
+	}
+	defer apiWS.Close()
+	var apiWriteMu sync.Mutex
+	var apiActions []string
+	var apiMu sync.Mutex
+	go func() {
+		for {
+			var req map[string]any
+			if err := apiWS.ReadJSON(&req); err != nil {
+				return
+			}
+			action, _ := req["action"].(string)
+			apiMu.Lock()
+			apiActions = append(apiActions, action)
+			apiMu.Unlock()
+			data := any(map[string]any{})
+			switch action {
+			case "get_login_info":
+				data = map[string]any{"user_id": 200, "nickname": "ApiBot"}
+			case "send_private_msg":
+				data = map[string]any{"message_id": 555}
+			}
+			apiWriteMu.Lock()
+			_ = apiWS.WriteJSON(map[string]any{"status": "ok", "retcode": 0, "data": data, "echo": req["echo"]})
+			apiWriteMu.Unlock()
+		}
+	}()
+
+	deadline := time.Now().Add(4 * time.Second)
+	connected := false
+	for time.Now().Before(deadline) && !connected {
+		for _, call := range a.Poll() {
+			if strings.Contains(string(call.Payload), `"action":"bot_connected"`) {
+				connected = true
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !connected {
+		t.Fatal("reverse bot_connected not emitted")
+	}
+	// Event over event-only connection.
+	ev := map[string]any{
+		"post_type": "message", "message_type": "private", "time": 1700000000, "self_id": 200, "user_id": 201,
+		"message_id": 203, "sender": map[string]any{"user_id": 201, "nickname": "u"}, "message": []map[string]any{{"type": "text", "data": map[string]any{"text": "from event-only"}}},
+	}
+	if err := sendEv(ev); err != nil {
+		t.Fatal(err)
+	}
+	evSeen := false
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && !evSeen {
+		for _, call := range a.Poll() {
+			if strings.Contains(string(call.Payload), "from event-only") {
+				evSeen = true
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !evSeen {
+		t.Fatal("event-only event not emitted")
+	}
+	// Send uses API-only session; event-only session must not receive action calls.
+	sent, err := a.Send([]byte(`{"bot_id":"200","target":{"type":"private","user_id":"301"},"message":"hello role"}`))
+	if err != nil {
+		t.Fatalf("send through api session failed: %v", err)
+	}
+	if sent.MessageID != "555" {
+		t.Fatalf("bad message id: %+v", sent)
+	}
+	select {
+	case action := <-evActionSeen:
+		t.Fatalf("event-only connection received API action %q", action)
+	case <-time.After(150 * time.Millisecond):
+	}
+	apiMu.Lock()
+	joined := strings.Join(apiActions, ",")
+	apiMu.Unlock()
+	if !strings.Contains(joined, "get_login_info") || !strings.Contains(joined, "send_private_msg") {
+		t.Fatalf("api-only actions: %s", joined)
+	}
+	_ = a.Stop("test stop")
+	_ = apiWS.Close()
+	_ = evWS.Close()
 }

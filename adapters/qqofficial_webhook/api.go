@@ -37,13 +37,17 @@ type qqClient struct {
 
 	scenesMu sync.RWMutex
 	scenes   map[string]string
+
+	profileMu    sync.Mutex
+	profileCache map[string]qqProfileCacheEntry
 }
 
 func newQQClient(cfg InstanceConfig) *qqClient {
 	return &qqClient{
-		cfg:    cfg,
-		http:   &http.Client{Timeout: qqHTTPTimeout},
-		scenes: map[string]string{},
+		cfg:          cfg,
+		http:         &http.Client{Timeout: qqHTTPTimeout},
+		scenes:       map[string]string{},
+		profileCache: map[string]qqProfileCacheEntry{},
 	}
 }
 
@@ -261,37 +265,13 @@ func (c *qqClient) nextSeq() int {
 	return int(n)
 }
 
-func (c *qqClient) uploadMedia(ctx context.Context, kind, targetID, imageURL string) (string, error) {
-	body := map[string]any{
-		"file_type":    1,
-		"url":          imageURL,
-		"srv_send_msg": false,
-	}
-	p := "/v2/users/" + url.PathEscape(targetID) + "/files"
-	if kind == "group" {
-		p = "/v2/groups/" + url.PathEscape(targetID) + "/files"
-	}
-	var out struct {
-		FileInfo string `json:"file_info"`
-		ID       string `json:"id"`
-	}
-	if _, err := c.doAPI(ctx, http.MethodPost, p, body, &out); err != nil {
-		return "", err
-	}
-	info := firstNonEmpty(out.FileInfo, out.ID)
-	if info == "" {
-		return "", fmt.Errorf("%s: media upload returned no file_info", adapterName)
-	}
-	return info, nil
-}
-
 func (c *qqClient) sendMessage(ctx context.Context, target SendTarget, msg *OutgoingMessage) (*SentMessage, error) {
 	if msg == nil || len(msg.Segments) == 0 {
-		return nil, errors.New("qqofficial: message is required")
+		return nil, errors.New(adapterName + ": message is required")
 	}
-	text, replyID, images := buildQQText(msg.Segments)
-	if strings.TrimSpace(text) == "" && len(images) == 0 {
-		return nil, errors.New("qqofficial: message has no text or supported image URL")
+	text, replyID, media := collectQQOutgoing(msg.Segments)
+	if strings.TrimSpace(text) == "" && len(media) == 0 {
+		return nil, errors.New(adapterName + ": message has no text or supported media")
 	}
 	targetType := target.Type
 	if targetType == "" {
@@ -301,79 +281,157 @@ func (c *qqClient) sendMessage(ctx context.Context, target SendTarget, msg *Outg
 			targetType = "private"
 		}
 	}
-	var apiPath string
-	body := map[string]any{}
 	if targetType == "group" || targetType == "channel" || targetType == "guild" {
 		groupID := firstNonEmpty(target.GroupID, target.UserID)
 		if groupID == "" {
-			return nil, errors.New("qqofficial: group target requires group_id")
+			return nil, errors.New(adapterName + ": group target requires group_id")
 		}
 		scene := c.sceneForGroup(groupID)
 		if targetType == "channel" || targetType == "guild" || scene == "channel" {
-			if strings.TrimSpace(text) != "" {
-				body["content"] = text
-			}
-			if replyID != "" {
-				body["msg_id"] = replyID
-			}
-			if len(images) > 0 {
-				body["image"] = images[0]
-			}
-			if len(body) == 0 {
-				return nil, errors.New("qqofficial: message is empty")
-			}
-			apiPath = "/channels/" + url.PathEscape(groupID) + "/messages"
-		} else {
-			if replyID != "" {
-				body["msg_id"] = replyID
-			}
-			body["msg_seq"] = c.nextSeq()
-			if len(images) > 0 {
-				info, err := c.uploadMedia(ctx, "group", groupID, images[0])
-				if err != nil {
-					return nil, err
-				}
-				body["msg_type"] = 7
-				body["media"] = map[string]any{"file_info": info}
-				if strings.TrimSpace(text) != "" {
-					body["content"] = text
-				}
-			} else {
-				body["msg_type"] = 0
-				body["content"] = text
-			}
-			apiPath = "/v2/groups/" + url.PathEscape(groupID) + "/messages"
+			return c.sendChannelMessage(ctx, groupID, text, replyID, media)
 		}
-	} else {
-		userID := firstNonEmpty(target.UserID, target.GroupID)
-		if userID == "" {
-			return nil, errors.New("qqofficial: private target requires user_id")
+		return c.sendGroupOrC2C(ctx, "group", groupID, text, replyID, media)
+	}
+	userID := firstNonEmpty(target.UserID, target.GroupID)
+	if userID == "" {
+		return nil, errors.New(adapterName + ": private target requires user_id")
+	}
+	return c.sendGroupOrC2C(ctx, "user", userID, text, replyID, media)
+}
+
+func (c *qqClient) sendGroupOrC2C(ctx context.Context, scene, targetID, text, replyID string, media []qqOutMedia) (*SentMessage, error) {
+	apiPath := "/v2/users/" + url.PathEscape(targetID) + "/messages"
+	uploadScene := "user"
+	if scene == "group" {
+		apiPath = "/v2/groups/" + url.PathEscape(targetID) + "/messages"
+		uploadScene = "group"
+	}
+	if len(media) == 0 {
+		body := map[string]any{
+			"msg_type": 0,
+			"content":  text,
+			"msg_seq":  c.nextSeq(),
 		}
 		if replyID != "" {
 			body["msg_id"] = replyID
 		}
-		body["msg_seq"] = c.nextSeq()
-		if len(images) > 0 {
-			info, err := c.uploadMedia(ctx, "user", userID, images[0])
+		var out struct {
+			ID string `json:"id"`
+		}
+		if _, err := c.doAPI(ctx, http.MethodPost, apiPath, body, &out); err != nil {
+			return nil, err
+		}
+		return &SentMessage{MessageID: out.ID}, nil
+	}
+	lastID := ""
+	for i, m := range media {
+		info := m.preInfo
+		if info == "" {
+			var err error
+			info, err = c.uploadMediaRef(ctx, uploadScene, targetID, m)
 			if err != nil {
 				return nil, err
 			}
-			body["msg_type"] = 7
-			body["media"] = map[string]any{"file_info": info}
-			if strings.TrimSpace(text) != "" {
-				body["content"] = text
-			}
-		} else {
-			body["msg_type"] = 0
+		}
+		body := map[string]any{
+			"msg_type": 7,
+			"media":    map[string]any{"file_info": info},
+			"msg_seq":  c.nextSeq(),
+		}
+		if i == 0 && replyID != "" {
+			body["msg_id"] = replyID
+		}
+		if i == 0 && strings.TrimSpace(text) != "" {
 			body["content"] = text
 		}
-		apiPath = "/v2/users/" + url.PathEscape(userID) + "/messages"
+		var out struct {
+			ID string `json:"id"`
+		}
+		if _, err := c.doAPI(ctx, http.MethodPost, apiPath, body, &out); err != nil {
+			return nil, err
+		}
+		lastID = out.ID
 	}
-	var out struct {
-		ID string `json:"id"`
+	return &SentMessage{MessageID: lastID}, nil
+}
+
+func (c *qqClient) sendChannelMessage(ctx context.Context, channelID, text, replyID string, media []qqOutMedia) (*SentMessage, error) {
+	apiPath := "/channels/" + url.PathEscape(channelID) + "/messages"
+	lastID := ""
+	textSent := false
+	sendChannelBody := func(body map[string]any) error {
+		var out struct {
+			ID string `json:"id"`
+		}
+		if _, err := c.doAPI(ctx, http.MethodPost, apiPath, body, &out); err != nil {
+			return err
+		}
+		lastID = out.ID
+		return nil
 	}
-	if _, err := c.doAPI(ctx, http.MethodPost, apiPath, body, &out); err != nil {
-		return nil, err
+	if len(media) == 0 {
+		body := map[string]any{}
+		if strings.TrimSpace(text) != "" {
+			body["content"] = text
+		}
+		if replyID != "" {
+			body["msg_id"] = replyID
+		}
+		if len(body) == 0 {
+			return nil, errors.New(adapterName + ": message is empty")
+		}
+		if err := sendChannelBody(body); err != nil {
+			return nil, err
+		}
+		return &SentMessage{MessageID: lastID}, nil
 	}
-	return &SentMessage{MessageID: out.ID}, nil
+	for _, m := range media {
+		if m.kind != "image" {
+			return nil, errors.New(adapterName + ": guild channel messages only support image media")
+		}
+		imageRef := m.preInfo
+		if imageRef == "" {
+			if m.url != "" && m.file == "" && m.base64 == "" {
+				imageRef = m.url
+			} else {
+				raw, _, err := c.resolveMediaBytes(ctx, m)
+				if err != nil {
+					return nil, err
+				}
+				name := m.name
+				if name == "" {
+					name = mediaNameFromURL(m.url)
+				}
+				id, err := c.uploadChannelFile(ctx, channelID, name, raw)
+				if err != nil {
+					return nil, err
+				}
+				imageRef = id
+			}
+		}
+		body := map[string]any{"image": imageRef}
+		if !textSent && strings.TrimSpace(text) != "" {
+			body["content"] = text
+			textSent = true
+		}
+		if replyID != "" && lastID == "" {
+			body["msg_id"] = replyID
+		}
+		if err := sendChannelBody(body); err != nil {
+			return nil, err
+		}
+	}
+	if strings.TrimSpace(text) != "" && !textSent {
+		body := map[string]any{"content": text}
+		if replyID != "" {
+			body["msg_id"] = replyID
+		}
+		if err := sendChannelBody(body); err != nil {
+			return nil, err
+		}
+	}
+	if lastID == "" {
+		return &SentMessage{}, nil
+	}
+	return &SentMessage{MessageID: lastID}, nil
 }

@@ -31,6 +31,10 @@ type onebotSession struct {
 	botID    string
 	nickname string
 
+	role     string
+	canEvent bool
+	canAPI   bool
+
 	ws         *websocket.Conn
 	writeMu    sync.Mutex
 	pendingMu  sync.Mutex
@@ -45,6 +49,9 @@ func newOnebotSession(rt *onebotRuntime, ws *websocket.Conn) *onebotSession {
 	return &onebotSession{
 		runtime:    rt,
 		ws:         ws,
+		role:       "universal",
+		canEvent:   true,
+		canAPI:     true,
 		pending:    map[string]chan apiResp{},
 		done:       make(chan struct{}),
 		httpClient: &http.Client{Timeout: 30 * time.Second},
@@ -225,9 +232,12 @@ func (s *onebotSession) handleRaw(raw []byte) {
 		}
 		return
 	}
+	if !s.canEvent {
+		return
+	}
 	payload := convertOnebotEvent(raw, s.botID, time.Now().Unix())
 	if payload != nil {
-		s.runtime.a.emitEvent(*payload)
+		s.runtime.handleOnebotPayload(s, *payload)
 	}
 }
 
@@ -252,6 +262,12 @@ type onebotRuntime struct {
 	primary  *onebotSession
 	stopping bool
 
+	memberMu    sync.Mutex
+	memberCache map[string]onebotMemberCacheEntry
+
+	sseMu      sync.Mutex
+	sseClients map[chan []byte]struct{}
+
 	ln       net.Listener
 	srv      *http.Server
 	done     chan struct{}
@@ -261,10 +277,12 @@ type onebotRuntime struct {
 
 func newOnebotRuntime(cfg InstanceConfig, a *pluginAdapter) *onebotRuntime {
 	return &onebotRuntime{
-		cfg:      cfg,
-		a:        a,
-		sessions: map[*onebotSession]struct{}{},
-		done:     make(chan struct{}),
+		cfg:         cfg,
+		a:           a,
+		sessions:    map[*onebotSession]struct{}{},
+		memberCache: map[string]onebotMemberCacheEntry{},
+		sseClients:  map[chan []byte]struct{}{},
+		done:        make(chan struct{}),
 	}
 }
 
@@ -371,6 +389,9 @@ func (r *onebotRuntime) start() error {
 		}
 		mux := http.NewServeMux()
 		mux.HandleFunc(r.cfg.Path, r.handleHTTPEvent)
+		if r.cfg.SSEPath != "" && r.cfg.SSEPath != r.cfg.Path {
+			mux.HandleFunc(r.cfg.SSEPath, r.handleEventsSSE)
+		}
 		r.ln = ln
 		r.srv = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 		r.wg.Add(2)
@@ -595,19 +616,46 @@ func (r *onebotRuntime) handleReverseWS(w http.ResponseWriter, req *http.Request
 		return
 	}
 	selfIDHeader := strings.TrimSpace(req.Header.Get("X-Self-ID"))
+	role := strings.ToLower(strings.TrimSpace(req.Header.Get("X-Client-Role")))
 	r.wg.Add(1)
 	go func() {
 		defer r.wg.Done()
-		r.serveReverseConn(ws, selfIDHeader)
+		r.serveReverseConn(ws, selfIDHeader, role)
 	}()
 }
 
-func (r *onebotRuntime) serveReverseConn(ws *websocket.Conn, selfIDHeader string) {
+func (r *onebotRuntime) serveReverseConn(ws *websocket.Conn, selfIDHeader, role string) {
 	sess := newOnebotSession(r, ws)
+	switch role {
+	case "event":
+		sess.role = "event"
+		sess.canEvent = true
+		sess.canAPI = false
+	case "api":
+		sess.role = "api"
+		sess.canEvent = false
+		sess.canAPI = true
+	default:
+		sess.role = "universal"
+		sess.canEvent = true
+		sess.canAPI = true
+	}
 	readErr := make(chan error, 1)
 	go func() { readErr <- sess.readLoop() }()
 
-	botID, nickname := r.loginInfo(sess, selfIDHeader)
+	var botID, nickname string
+	if sess.canAPI {
+		botID, nickname = r.loginInfo(sess, selfIDHeader)
+	} else {
+		botID = strings.TrimSpace(selfIDHeader)
+		if botID == "" {
+			botID = strings.TrimSpace(r.cfg.SelfID)
+		}
+		if botID == "" {
+			botID = r.cfg.Name
+		}
+		nickname = ""
+	}
 	r.registerSession(sess, botID, nickname)
 
 	err := <-readErr
@@ -648,16 +696,25 @@ func (r *onebotRuntime) handleHTTPEvent(w http.ResponseWriter, req *http.Request
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
+	if !verifyOnebotSignature(r.cfg.Secret, body, req.Header.Get("X-Signature")) {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
 	if !json.Valid(body) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
+	r.broadcastSSE(body)
 	fallback := r.cfg.SelfID
 	if fallback == "" {
 		fallback = r.cfg.Name
 	}
 	if payload := convertOnebotEvent(body, fallback, time.Now().Unix()); payload != nil {
-		r.a.emitEvent(*payload)
+		if sess := r.anySession(); sess != nil {
+			r.handleOnebotPayload(sess, *payload)
+		} else {
+			r.a.emitEvent(*payload)
+		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

@@ -3,12 +3,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/textproto"
 	"sort"
@@ -154,13 +156,17 @@ func (t *telegramConn) run(ctx context.Context) error {
 	t.a.emitLog(fmt.Sprintf("telegram[%s] connected as @%s (%s)", t.cfg.Name, me.Username, botID))
 	defer t.markOffline("connection closed")
 
+	if t.cfg.webhookEnabled() {
+		return t.runWebhook(ctx)
+	}
+
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		params := map[string]any{
 			"timeout":         25,
-			"allowed_updates": []string{"message"},
+			"allowed_updates": []string{"message", "callback_query"},
 		}
 		t.mu.Lock()
 		if t.lastUpdateID > 0 {
@@ -179,26 +185,106 @@ func (t *telegramConn) run(ctx context.Context) error {
 			return fmt.Errorf("bad getUpdates response: %w", err)
 		}
 		for _, up := range updates {
-			t.mu.Lock()
-			if up.UpdateID > t.lastUpdateID {
-				t.lastUpdateID = up.UpdateID
-			}
-			t.mu.Unlock()
-			if up.Message == nil {
-				continue
-			}
-			ev := t.convertMessage(ctx, up.Message)
-			if ev == nil {
-				continue
-			}
-			t.a.emitEvent(ev)
+			t.processUpdate(ctx, up)
 		}
 	}
 }
 
+func (t *telegramConn) processUpdate(ctx context.Context, up tgUpdate) {
+	t.mu.Lock()
+	if up.UpdateID > t.lastUpdateID {
+		t.lastUpdateID = up.UpdateID
+	}
+	t.mu.Unlock()
+	if up.CallbackQuery != nil {
+		if ev := t.convertCallbackQuery(ctx, up.CallbackQuery); ev != nil {
+			t.a.emitEvent(ev)
+		}
+	}
+	if up.Message == nil {
+		return
+	}
+	ev := t.convertMessage(ctx, up.Message)
+	if ev == nil {
+		return
+	}
+	t.a.emitEvent(ev)
+}
+
+const tgWebhookMaxBody = 1 << 20
+
+func (t *telegramConn) runWebhook(ctx context.Context) error {
+	addr := net.JoinHostPort(t.cfg.WebhookHost, strconv.Itoa(t.cfg.WebhookPort))
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("telegram webhook listen failed: %w", err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc(t.cfg.WebhookPath, t.handleWebhookHTTP)
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- srv.Serve(ln) }()
+	t.a.emitLog(fmt.Sprintf("telegram[%s] webhook listening on %s%s", t.cfg.Name, addr, t.cfg.WebhookPath))
+	select {
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutdownCtx)
+		return ctx.Err()
+	case err := <-serveDone:
+		if err == nil {
+			return errors.New("telegram webhook server stopped")
+		}
+		return err
+	}
+}
+
+func (t *telegramConn) handleWebhookHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if t.cfg.WebhookSecretToken != "" {
+		got := r.Header.Get("X-Telegram-Bot-Api-Secret-Token")
+		if subtle.ConstantTimeCompare([]byte(got), []byte(t.cfg.WebhookSecretToken)) != 1 {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+	}
+	if r.ContentLength > tgWebhookMaxBody {
+		http.Error(w, "payload too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, tgWebhookMaxBody+1))
+	if err != nil {
+		http.Error(w, "bad body", http.StatusBadRequest)
+		return
+	}
+	if len(body) > tgWebhookMaxBody {
+		http.Error(w, "payload too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	var up tgUpdate
+	if err := json.Unmarshal(body, &up); err != nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	t.processUpdate(r.Context(), up)
+	w.WriteHeader(http.StatusOK)
+}
+
 type tgUpdate struct {
-	UpdateID int64      `json:"update_id"`
-	Message  *tgMessage `json:"message"`
+	UpdateID      int64            `json:"update_id"`
+	Message       *tgMessage       `json:"message"`
+	EditedMessage *tgMessage       `json:"edited_message"`
+	CallbackQuery *tgCallbackQuery `json:"callback_query"`
+}
+
+type tgCallbackQuery struct {
+	ID      string     `json:"id"`
+	From    *tgUser    `json:"from"`
+	Message *tgMessage `json:"message"`
+	Data    string     `json:"data"`
 }
 
 type tgChat struct {
@@ -237,6 +323,19 @@ type tgSticker struct {
 	Emoji      string `json:"emoji"`
 }
 
+type tgFile struct {
+	FileID       string `json:"file_id"`
+	FileUniqueID string `json:"file_unique_id"`
+	FileName     string `json:"file_name"`
+	MimeType     string `json:"mime_type"`
+	FileSize     int64  `json:"file_size"`
+	Width        int    `json:"width"`
+	Height       int    `json:"height"`
+	Duration     int    `json:"duration"`
+	Title        string `json:"title"`
+	Performer    string `json:"performer"`
+}
+
 type tgMessage struct {
 	MessageID       int           `json:"message_id"`
 	Date            int64         `json:"date"`
@@ -248,6 +347,12 @@ type tgMessage struct {
 	CaptionEntities []tgEntity    `json:"caption_entities"`
 	Photo           []tgPhotoSize `json:"photo"`
 	Sticker         *tgSticker    `json:"sticker"`
+	Document        *tgFile       `json:"document"`
+	Voice           *tgFile       `json:"voice"`
+	Video           *tgFile       `json:"video"`
+	VideoNote       *tgFile       `json:"video_note"`
+	Animation       *tgFile       `json:"animation"`
+	Audio           *tgFile       `json:"audio"`
 	ReplyToMessage  *tgMessage    `json:"reply_to_message"`
 	MessageThreadID int           `json:"message_thread_id"`
 	IsTopicMessage  bool          `json:"is_topic_message"`
@@ -386,6 +491,7 @@ func (t *telegramConn) convertMessage(ctx context.Context, m *tgMessage) *EventP
 	segments = append(segments, segs...)
 
 	// Best-effort photo/sticker resolution through getFile.
+	hasMedia := false
 	if len(m.Photo) > 0 {
 		photo := m.Photo[0]
 		for _, p := range m.Photo {
@@ -394,15 +500,51 @@ func (t *telegramConn) convertMessage(ctx context.Context, m *tgMessage) *EventP
 			}
 		}
 		segments = append(segments, t.imageSegment(ctx, photo.FileID, "photo"))
+		hasMedia = true
 	} else if m.Sticker != nil && !m.Sticker.IsAnimated && !m.Sticker.IsVideo {
 		segments = append(segments, t.imageSegment(ctx, m.Sticker.FileID, "sticker"))
+		hasMedia = true
+	}
+	for _, media := range []struct {
+		segType  string
+		file     *tgFile
+		fallback string
+	}{
+		{"file", m.Document, "document"},
+		{"record", m.Voice, "voice"},
+		{"video", m.Video, "video"},
+		{"video", m.VideoNote, "video_note"},
+		{"animation", m.Animation, "animation"},
+		{"audio", m.Audio, "audio"},
+	} {
+		if media.file == nil || media.file.FileID == "" {
+			continue
+		}
+		segments = append(segments, t.mediaSegment(ctx, media.segType, media.file, media.fallback))
+		hasMedia = true
+	}
+	if m.Sticker != nil && (m.Sticker.IsAnimated || m.Sticker.IsVideo) {
+		segType := "animation"
+		if m.Sticker.IsVideo {
+			segType = "video"
+		}
+		segments = append(segments, Segment{
+			Type:   segType,
+			Data:   map[string]string{"file": m.Sticker.FileID, "sticker": "true", "emoji": m.Sticker.Emoji},
+			Attach: &Attachment{ID: m.Sticker.FileID, Name: "sticker"},
+		})
+		hasMedia = true
 	}
 
 	text := plainText
-	if text == "" && len(m.Photo) == 0 && m.Sticker == nil {
+	if text == "" && !hasMedia {
 		text = rawText
 	}
-	msg := &Message{Segments: segments, Raw: firstNonEmpty(rawText, text)}
+	rawMsg := firstNonEmpty(rawText, text)
+	if rawMsg == "" && hasMedia {
+		rawMsg = "[attachment]"
+	}
+	msg := &Message{Segments: segments, Raw: rawMsg}
 	ev := &EventPayload{
 		Kind:        "message",
 		Type:        "message." + messageType,
@@ -413,7 +555,7 @@ func (t *telegramConn) convertMessage(ctx context.Context, m *tgMessage) *EventP
 		UserID:      userID,
 		GroupID:     groupID,
 		MessageID:   strconv.Itoa(m.MessageID),
-		RawMessage:  firstNonEmpty(rawText, text),
+		RawMessage:  rawMsg,
 		Text:        text,
 		QuoteID:     quoteID,
 		Sender:      sender,
@@ -431,6 +573,27 @@ func (t *telegramConn) convertMessage(ctx context.Context, m *tgMessage) *EventP
 	return ev
 }
 
+func (t *telegramConn) resolveFile(ctx context.Context, fileID string) (string, string) {
+	if fileID == "" {
+		return "", ""
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	raw, err := t.callJSON(callCtx, "getFile", map[string]any{"file_id": fileID})
+	if err != nil {
+		return "", ""
+	}
+	var file struct {
+		FileID   string `json:"file_id"`
+		FilePath string `json:"file_path"`
+	}
+	if json.Unmarshal(raw, &file) != nil || file.FilePath == "" {
+		return "", ""
+	}
+	url := t.cfg.FileBase + t.cfg.TelegramToken + "/" + strings.TrimPrefix(file.FilePath, "/")
+	return url, file.FilePath
+}
+
 func (t *telegramConn) imageSegment(ctx context.Context, fileID, name string) Segment {
 	seg := Segment{
 		Type:   "image",
@@ -440,24 +603,101 @@ func (t *telegramConn) imageSegment(ctx context.Context, fileID, name string) Se
 	if fileID == "" {
 		return seg
 	}
-	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	raw, err := t.callJSON(callCtx, "getFile", map[string]any{"file_id": fileID})
-	if err != nil {
+	url, path := t.resolveFile(ctx, fileID)
+	if url == "" {
 		return seg
 	}
-	var file struct {
-		FileID   string `json:"file_id"`
-		FilePath string `json:"file_path"`
-	}
-	if json.Unmarshal(raw, &file) != nil || file.FilePath == "" {
-		return seg
-	}
-	url := t.cfg.FileBase + t.cfg.TelegramToken + "/" + strings.TrimPrefix(file.FilePath, "/")
 	seg.Data["url"] = url
 	seg.Attach.URL = url
-	seg.Attach.File = file.FilePath
+	seg.Attach.File = path
 	return seg
+}
+
+// mediaSegment converts Telegram document/voice/video/animation/audio metadata
+// into a host segment carrying file metadata and (best-effort) a resolved URL.
+func (t *telegramConn) mediaSegment(ctx context.Context, segType string, f *tgFile, fallbackName string) Segment {
+	name := firstNonEmpty(f.FileName, fallbackName)
+	data := map[string]string{
+		"file":      f.FileID,
+		"file_id":   f.FileID,
+		"name":      name,
+		"mime":      f.MimeType,
+		"mime_type": f.MimeType,
+	}
+	if f.FileSize > 0 {
+		data["size"] = strconv.FormatInt(f.FileSize, 10)
+	}
+	if f.Width > 0 {
+		data["width"] = strconv.Itoa(f.Width)
+	}
+	if f.Height > 0 {
+		data["height"] = strconv.Itoa(f.Height)
+	}
+	if f.Duration > 0 {
+		data["duration"] = strconv.Itoa(f.Duration)
+	}
+	if f.Title != "" {
+		data["title"] = f.Title
+	}
+	if f.Performer != "" {
+		data["performer"] = f.Performer
+	}
+	att := &Attachment{ID: f.FileID, Name: name, Mime: f.MimeType, Size: f.FileSize}
+	if url, path := t.resolveFile(ctx, f.FileID); url != "" {
+		data["url"] = url
+		att.URL = url
+		att.File = path
+	}
+	return Segment{Type: segType, Data: data, Attach: att}
+}
+
+func (t *telegramConn) convertCallbackQuery(ctx context.Context, q *tgCallbackQuery) *EventPayload {
+	if q == nil || q.From == nil {
+		return nil
+	}
+	botID := t.selfID()
+	userID := strconv.FormatInt(q.From.ID, 10)
+	if userID == botID {
+		return nil
+	}
+	fullName := strings.TrimSpace(q.From.FirstName + " " + q.From.LastName)
+	nickname := firstNonEmpty(q.From.Username, fullName, userID)
+	sender := SenderInfo{UserID: userID, Nickname: nickname, Card: firstNonEmpty(fullName, q.From.Username)}
+	messageType := "private"
+	groupID := ""
+	groupName := ""
+	messageID := ""
+	var ts int64
+	if q.Message != nil {
+		messageID = strconv.Itoa(q.Message.MessageID)
+		ts = q.Message.Date
+		if !strings.EqualFold(q.Message.Chat.Type, "private") {
+			messageType = "group"
+			groupID = strconv.FormatInt(q.Message.Chat.ID, 10)
+			groupName = q.Message.Chat.Title
+			sender.Role = t.lookupRole(ctx, q.Message.Chat.ID, q.From.ID)
+		}
+	}
+	return &EventPayload{
+		Kind:        "notice",
+		Type:        "notice.callback_query",
+		Adapter:     adapterName,
+		BotID:       botID,
+		Time:        eventTime(ts, time.Now().Unix()),
+		MessageType: messageType,
+		UserID:      userID,
+		GroupID:     groupID,
+		GroupName:   groupName,
+		MessageID:   messageID,
+		RawMessage:  q.Data,
+		Text:        q.Data,
+		Sender:      sender,
+		IsToMe:      true,
+		NoticeType:  "callback_query",
+		OperatorID:  userID,
+		Comment:     q.Data,
+		Flag:        q.ID,
+	}
 }
 
 func (t *telegramConn) lookupRole(ctx context.Context, chatID, userID int64) string {
@@ -519,10 +759,14 @@ func (t *telegramConn) send(ctx context.Context, target MessageTarget, m *Messag
 	var replyID string
 	var texts []string
 	var images []Segment
+	var media []Segment
+	useMarkdown := t.cfg.textFormat() == "markdownv2"
 	useHTML := false
-	for _, seg := range m.Segments {
-		if seg.Type == "at" && seg.AtName() == "" && seg.AtTarget() != "" && seg.AtTarget() != "all" {
-			useHTML = true
+	if !useMarkdown {
+		for _, seg := range m.Segments {
+			if seg.Type == "at" && seg.AtName() == "" && seg.AtTarget() != "" && seg.AtTarget() != "all" {
+				useHTML = true
+			}
 		}
 	}
 	for _, seg := range m.Segments {
@@ -532,7 +776,9 @@ func (t *telegramConn) send(ctx context.Context, target MessageTarget, m *Messag
 				replyID = firstNonEmpty(seg.Data["id"], seg.Data["message_id"], seg.Data["seq"])
 			}
 		case "text":
-			if useHTML {
+			if useMarkdown {
+				texts = append(texts, escapeMarkdownV2(seg.Data["text"]))
+			} else if useHTML {
 				texts = append(texts, html.EscapeString(seg.Data["text"]))
 			} else {
 				texts = append(texts, seg.Data["text"])
@@ -544,22 +790,34 @@ func (t *telegramConn) send(ctx context.Context, target MessageTarget, m *Messag
 				continue
 			}
 			if name != "" {
-				if useHTML {
-					texts = append(texts, "@"+html.EscapeString(strings.TrimPrefix(name, "@")))
-				} else {
-					texts = append(texts, "@"+strings.TrimPrefix(name, "@"))
+				clean := strings.TrimPrefix(name, "@")
+				switch {
+				case useMarkdown && target != "" && isNumericID(target):
+					texts = append(texts, "["+escapeMarkdownV2(clean)+"](tg://user?id="+target+")")
+				case useMarkdown:
+					texts = append(texts, escapeMarkdownV2("@"+clean))
+				case useHTML:
+					texts = append(texts, "@"+html.EscapeString(clean))
+				default:
+					texts = append(texts, "@"+clean)
 				}
 			} else if target != "" && isNumericID(target) {
-				texts = append(texts, `<a href="tg://user?id=`+html.EscapeString(target)+`">`+html.EscapeString(target)+`</a>`)
+				if useMarkdown {
+					texts = append(texts, "["+target+"](tg://user?id="+target+")")
+				} else {
+					texts = append(texts, `<a href="tg://user?id=`+html.EscapeString(target)+`">`+html.EscapeString(target)+`</a>`)
+				}
 			}
 		case "image":
 			images = append(images, seg)
+		case "file", "document", "record", "voice", "video", "animation", "audio":
+			media = append(media, seg)
 		default:
 			// Unsupported segments are skipped (see README).
 		}
 	}
 	text := strings.Join(texts, "")
-	if text == "" && len(images) == 0 {
+	if text == "" && len(images) == 0 && len(media) == 0 {
 		return nil, errors.New("telegram: no sendable segments")
 	}
 
@@ -567,7 +825,9 @@ func (t *telegramConn) send(ctx context.Context, target MessageTarget, m *Messag
 	first := true
 	if text != "" {
 		params := map[string]any{"chat_id": chatID, "text": text}
-		if useHTML {
+		if useMarkdown {
+			params["parse_mode"] = "MarkdownV2"
+		} else if useHTML {
 			params["parse_mode"] = "HTML"
 		}
 		if threadID != "" {
@@ -589,7 +849,7 @@ func (t *telegramConn) send(ctx context.Context, target MessageTarget, m *Messag
 		}
 		first = false
 	}
-	for _, seg := range images {
+	baseParams := func() map[string]any {
 		params := map[string]any{"chat_id": chatID}
 		if threadID != "" {
 			if n, err := strconv.Atoi(threadID); err == nil {
@@ -601,7 +861,10 @@ func (t *telegramConn) send(ctx context.Context, target MessageTarget, m *Messag
 				params["reply_parameters"] = map[string]any{"message_id": n, "allow_sending_without_reply": true}
 			}
 		}
-		raw, err := t.sendPhoto(ctx, params, seg)
+		return params
+	}
+	for _, seg := range images {
+		raw, err := t.sendMedia(ctx, "sendPhoto", "photo", baseParams(), seg)
 		if err != nil {
 			return nil, fmt.Errorf("telegram: sendPhoto failed: %w", err)
 		}
@@ -610,7 +873,45 @@ func (t *telegramConn) send(ctx context.Context, target MessageTarget, m *Messag
 		}
 		first = false
 	}
+	for _, seg := range media {
+		method, field := telegramMediaMethod(seg.Type)
+		raw, err := t.sendMedia(ctx, method, field, baseParams(), seg)
+		if err != nil {
+			return nil, fmt.Errorf("telegram: %s failed: %w", method, err)
+		}
+		if id := tgResultMessageID(raw); id != "" {
+			messageID = id
+		}
+		first = false
+	}
 	return &SentMessage{MessageID: messageID}, nil
+}
+
+func telegramMediaMethod(segType string) (string, string) {
+	switch segType {
+	case "record", "voice":
+		return "sendVoice", "voice"
+	case "video":
+		return "sendVideo", "video"
+	case "animation":
+		return "sendAnimation", "animation"
+	case "audio":
+		return "sendAudio", "audio"
+	default:
+		return "sendDocument", "document"
+	}
+}
+
+func escapeMarkdownV2(s string) string {
+	const specials = "_*[]()~`>#+-=|{}.!\\"
+	var b strings.Builder
+	for _, r := range s {
+		if strings.ContainsRune(specials, r) {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 func tgResultMessageID(raw json.RawMessage) string {
@@ -623,7 +924,7 @@ func tgResultMessageID(raw json.RawMessage) string {
 	return ""
 }
 
-func (t *telegramConn) sendPhoto(ctx context.Context, params map[string]any, seg Segment) (json.RawMessage, error) {
+func (t *telegramConn) sendMedia(ctx context.Context, method, field string, params map[string]any, seg Segment) (json.RawMessage, error) {
 	data, name, mime := segmentImageBytes(seg)
 	ref := firstNonEmpty(seg.AttachURL(), seg.Data["url"], seg.Data["file"])
 	if ref == "" && seg.Attach != nil {
@@ -631,13 +932,17 @@ func (t *telegramConn) sendPhoto(ctx context.Context, params map[string]any, seg
 	}
 	if len(data) == 0 {
 		if ref == "" {
-			return nil, errors.New("image segment has no url, file id, or bytes")
+			return nil, fmt.Errorf("%s segment has no url, file id, or bytes", seg.Type)
 		}
-		params["photo"] = ref
-		return t.callJSON(ctx, "sendPhoto", params)
+		params[field] = ref
+		return t.callJSON(ctx, method, params)
 	}
 	if name == "" {
-		name = "image"
+		if field == "photo" {
+			name = "image"
+		} else {
+			name = "file"
+		}
 	}
 	if mime == "" {
 		mime = "application/octet-stream"
@@ -654,7 +959,7 @@ func (t *telegramConn) sendPhoto(ctx context.Context, params map[string]any, seg
 		_ = writer.WriteField("reply_parameters", string(enc))
 	}
 	h := make(textproto.MIMEHeader)
-	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="photo"; filename="%s"`, strings.ReplaceAll(name, `"`, "")))
+	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`, field, strings.ReplaceAll(name, `"`, "")))
 	h.Set("Content-Type", mime)
 	part, err := writer.CreatePart(h)
 	if err != nil {
@@ -666,7 +971,7 @@ func (t *telegramConn) sendPhoto(ctx context.Context, params map[string]any, seg
 	if err := writer.Close(); err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.endpoint("sendPhoto"), &body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.endpoint(method), &body)
 	if err != nil {
 		return nil, err
 	}

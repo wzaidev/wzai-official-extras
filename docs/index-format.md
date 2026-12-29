@@ -62,7 +62,7 @@
 | `author` / `repo` / `events` | 可选 | 仅在 `plugin.json` 提供时输出 |
 | `platforms` | object | 平台键 → `{url, sha256, size}`；只包含已构建的平台 |
 
-平台键固定为：`windows-amd64`、`linux-amd64`、`linux-arm64`、`darwin-amd64`、`darwin-arm64`。
+平台键固定为：`windows-amd64`、`linux-amd64`、`linux-arm64`、`linux-musl-amd64`、`linux-musl-arm64`、`darwin-amd64`、`darwin-arm64`。发布资产默认是 all-in-one bundle（id `official-extras`，`kind: "bundle"`）；单个适配器元数据仍保留在 `adapters/<id>/plugin.json`。核心市场会校验 `kind` 为 `plugin`/`adapter`/`bundle`，Linux 上检测到 musl libc 时自动选择 `linux-musl-<arch>`。
 
 ### 约定产物路径
 

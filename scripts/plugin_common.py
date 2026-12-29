@@ -19,6 +19,8 @@ PLATFORMS = {
     "windows-amd64": {"goos": "windows", "goarch": "amd64", "ext": "dll"},
     "linux-amd64": {"goos": "linux", "goarch": "amd64", "ext": "so"},
     "linux-arm64": {"goos": "linux", "goarch": "arm64", "ext": "so"},
+    "linux-musl-amd64": {"goos": "linux", "goarch": "amd64", "ext": "so"},
+    "linux-musl-arm64": {"goos": "linux", "goarch": "arm64", "ext": "so"},
     "darwin-amd64": {"goos": "darwin", "goarch": "amd64", "ext": "dylib"},
     "darwin-arm64": {"goos": "darwin", "goarch": "arm64", "ext": "dylib"},
 }

@@ -2,12 +2,25 @@
   "id": "dingtalk",
   "name": "DingTalk Robot (Stream Mode)",
   "description": "DingTalk robot adapter using DingTalk Stream mode WebSocket for inbound bot messages and the robot REST API for outbound messages, ported from AstrBot dingtalk.",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "kind": "adapter",
   "license": "AGPL-3.0-or-later",
   "author": "wzaidev",
-  "permissions": ["adapter", "events", "send_message", "log", "network"],
-  "tags": ["dingtalk", "stream", "websocket", "robot", "adapter", "astrbot-port"],
+  "permissions": [
+    "adapter",
+    "events",
+    "send_message",
+    "log",
+    "network"
+  ],
+  "tags": [
+    "dingtalk",
+    "stream",
+    "websocket",
+    "robot",
+    "adapter",
+    "astrbot-port"
+  ],
   "homepage": "https://github.com/wzaidev/wzai-official-extras/tree/main/adapters/dingtalk",
   "build": {
     "package": ".",
@@ -16,18 +29,82 @@
   "schema": {
     "adapter_fields": [],
     "instance_fields": [
-      {"key": "name", "label": "Instance name", "type": "text", "required": true, "placeholder": "ding-main", "description": "Unique instance name."},
-      {"key": "client_id", "label": "Client ID (AppKey)", "type": "text", "required": true, "description": "DingTalk robot app ClientID/AppKey (AstrBot: client_id)."},
-      {"key": "client_secret", "label": "Client Secret (AppSecret)", "type": "secret", "required": true, "description": "DingTalk robot app ClientSecret/AppSecret (AstrBot: client_secret)."},
-      {"key": "robot_code", "label": "Robot code", "type": "text", "description": "Robot code used for sending; defaults to client_id."},
-      {"key": "markdown", "label": "Use markdown", "type": "switch", "default": false, "description": "Send sampleMarkdown instead of sampleText."},
-      {"key": "reconnect", "label": "Reconnect", "type": "switch", "default": true},
-      {"key": "reconnect_interval_seconds", "label": "Initial reconnect delay (s)", "type": "number", "default": 10}
+      {
+        "key": "name",
+        "label": "Instance name",
+        "type": "text",
+        "required": true,
+        "placeholder": "ding-main",
+        "description": "Unique instance name."
+      },
+      {
+        "key": "client_id",
+        "label": "Client ID (AppKey)",
+        "type": "text",
+        "required": true,
+        "description": "DingTalk robot app ClientID/AppKey (AstrBot: client_id)."
+      },
+      {
+        "key": "client_secret",
+        "label": "Client Secret (AppSecret)",
+        "type": "secret",
+        "required": true,
+        "description": "DingTalk robot app ClientSecret/AppSecret (AstrBot: client_secret)."
+      },
+      {
+        "key": "robot_code",
+        "label": "Robot code",
+        "type": "text",
+        "description": "Robot code used for sending; defaults to client_id."
+      },
+      {
+        "key": "markdown",
+        "label": "Use markdown",
+        "type": "switch",
+        "default": false,
+        "description": "Send sampleMarkdown instead of sampleText."
+      },
+      {
+        "key": "reconnect",
+        "label": "Reconnect",
+        "type": "switch",
+        "default": true
+      },
+      {
+        "key": "reconnect_interval_seconds",
+        "label": "Initial reconnect delay (s)",
+        "type": "number",
+        "default": 10
+      },
+      {
+        "key": "enable_events",
+        "label": "Subscribe event topics",
+        "type": "switch",
+        "default": true,
+        "description": "Subscribe to EVENT topic frames and convert them to host events."
+      },
+      {
+        "key": "download_inbound_media",
+        "label": "Download inbound media",
+        "type": "switch",
+        "default": true,
+        "description": "Resolve downloadCode/fileKey via the robot media API and attach URL/base64 metadata."
+      },
+      {
+        "key": "media_max_bytes",
+        "label": "Media size limit (bytes)",
+        "type": "number",
+        "default": 10485760,
+        "description": "Maximum inbound/outbound media size accepted (default 10 MiB)."
+      }
     ],
     "instance_default": {
       "markdown": false,
       "reconnect": true,
-      "reconnect_interval_seconds": 10
+      "reconnect_interval_seconds": 10,
+      "enable_events": true,
+      "download_inbound_media": true,
+      "media_max_bytes": 10485760
     }
   }
 }

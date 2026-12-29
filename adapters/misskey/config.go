@@ -29,6 +29,9 @@ type InstanceConfig struct {
 	EnableChat        *bool  `json:"misskey_enable_chat"`
 	EnableFileUpload  *bool  `json:"misskey_enable_file_upload"`
 	UploadFolder      string `json:"misskey_upload_folder"`
+	DefaultCW         string `json:"misskey_default_cw"`
+	EnableTyping      *bool  `json:"misskey_enable_typing"`
+	ReplayMissed      *bool  `json:"misskey_replay_missed"`
 
 	Websocket        *bool `json:"websocket"`
 	MisskeyWebsocket *bool `json:"misskey_websocket"`
@@ -83,6 +86,15 @@ func normalizeInstance(c *InstanceConfig, index int) {
 		on := true
 		c.EnableFileUpload = &on
 	}
+	if c.EnableTyping == nil {
+		off := false
+		c.EnableTyping = &off
+	}
+	if c.ReplayMissed == nil {
+		on := true
+		c.ReplayMissed = &on
+	}
+	c.DefaultCW = strings.TrimSpace(c.DefaultCW)
 	if c.Websocket == nil {
 		switch {
 		case c.MisskeyWebsocket != nil:
@@ -170,6 +182,8 @@ func adapterSchema() AdapterSchema {
 			"misskey_local_only":         false,
 			"misskey_enable_chat":        true,
 			"misskey_enable_file_upload": true,
+			"misskey_enable_typing":      false,
+			"misskey_replay_missed":      true,
 			"websocket":                  true,
 			"reconnect":                  true,
 			"reconnect_interval_seconds": 5,
@@ -191,6 +205,12 @@ func adapterSchema() AdapterSchema {
 				Description: "Allow image segments to be uploaded via drive/files/create"},
 			{Key: "misskey_upload_folder", Label: "Upload folder ID", Type: "text",
 				Description: "Optional drive folder id for uploaded files"},
+			{Key: "misskey_default_cw", Label: "Default CW", Type: "text",
+				Description: "Optional content warning applied to notes/create when no cw segment is present"},
+			{Key: "misskey_enable_typing", Label: "Send chat typing", Type: "switch", Default: false,
+				Description: "Best-effort chat/typing call before sending private/room chat messages"},
+			{Key: "misskey_replay_missed", Label: "Replay missed notifications", Type: "switch", Default: true,
+				Description: "On streaming reconnect, replay missed mention/reply/quote notifications via i/notifications"},
 			{Key: "websocket", Label: "WebSocket streaming", Type: "switch", Default: true,
 				Description: "Connect to /streaming for inbound note/chat events; false = REST only (send/API only)"},
 			{Key: "max_message_length", Label: "Max message length", Type: "number", Default: defaultMaxMsgLength},

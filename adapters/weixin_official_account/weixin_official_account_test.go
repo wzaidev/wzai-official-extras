@@ -157,9 +157,22 @@ func TestConvertOfficialMessage(t *testing.T) {
 	if voice == nil || voice.Text != "语音转文字" {
 		t.Fatalf("bad voice event: %+v", voice)
 	}
-	// events ignored
-	if ev := convertOfficialMessage(cfg, officialMessageXML{FromUserName: "openid-1", MsgType: "event", Event: "subscribe"}, now); ev != nil {
-		t.Fatalf("event should be ignored: %+v", ev)
+	// events converted to notice events
+	ev = convertOfficialMessage(cfg, officialMessageXML{FromUserName: "openid-1", MsgType: "event", Event: "subscribe", EventKey: "qrscene_1", CreateTime: "1700000006"}, now)
+	if ev == nil || ev.Kind != "notice" || ev.Type != "notice.subscribe" || ev.NoticeType != "subscribe" || ev.UserID != "openid-1" {
+		t.Fatalf("bad subscribe event: %+v", ev)
+	}
+	click := convertOfficialMessage(cfg, officialMessageXML{FromUserName: "openid-1", MsgType: "event", Event: "CLICK", EventKey: "MENU_1"}, now)
+	if click == nil || click.Kind != "notice" || click.Type != "notice.click" || click.SubType != "MENU_1" || click.NoticeType != "click" {
+		t.Fatalf("bad click event: %+v", click)
+	}
+	scan := convertOfficialMessage(cfg, officialMessageXML{FromUserName: "openid-1", MsgType: "event", Event: "SCAN", EventKey: "123", Ticket: "tk"}, now)
+	if scan == nil || scan.Type != "notice.scan" || scan.Flag != "tk" {
+		t.Fatalf("bad scan event: %+v", scan)
+	}
+	locEv := convertOfficialMessage(cfg, officialMessageXML{FromUserName: "openid-1", MsgType: "event", Event: "LOCATION", Latitude: "1.2", Longitude: "3.4", Label: "here"}, now)
+	if locEv == nil || locEv.NoticeType != "location" || !strings.Contains(locEv.Text, "here") {
+		t.Fatalf("bad location event: %+v", locEv)
 	}
 	// self filtered
 	if ev := convertOfficialMessage(cfg, officialMessageXML{FromUserName: "wxappid", MsgType: "text", Content: "x"}, now); ev != nil {

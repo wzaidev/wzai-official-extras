@@ -412,21 +412,18 @@ func (r *aiRuntime) deliverResponse(reqID string, frame map[string]any) bool {
 	return true
 }
 
+const (
+	busyErrcode       = 6000
+	maxBusyRetries    = 3
+	busyRetryBaseWait = 100 * time.Millisecond
+)
+
+var busyRetryWait = busyRetryBaseWait
+
 func (r *aiRuntime) sendCommandWithID(conn *websocket.Conn, reqID, cmd string, body any, timeout time.Duration) (map[string]any, error) {
 	if conn == nil {
 		return nil, errors.New("websocket is not connected")
 	}
-	ch := make(chan map[string]any, 1)
-	r.waiterMu.Lock()
-	r.waiters[reqID] = ch
-	r.waiterMu.Unlock()
-	defer func() {
-		r.waiterMu.Lock()
-		if cur, ok := r.waiters[reqID]; ok && cur == ch {
-			delete(r.waiters, reqID)
-		}
-		r.waiterMu.Unlock()
-	}()
 	payload := map[string]any{
 		"cmd":     cmd,
 		"headers": map[string]any{"req_id": reqID},
@@ -434,23 +431,58 @@ func (r *aiRuntime) sendCommandWithID(conn *websocket.Conn, reqID, cmd string, b
 	if body != nil {
 		payload["body"] = body
 	}
-	if err := r.writeJSON(conn, payload); err != nil {
-		return nil, fmt.Errorf("send %s failed", cmd)
-	}
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	select {
-	case resp := <-ch:
-		if resp == nil {
-			return nil, fmt.Errorf("%s: empty response", cmd)
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	var lastErr error
+	for attempt := 0; attempt <= maxBusyRetries; attempt++ {
+		ch := make(chan map[string]any, 1)
+		r.waiterMu.Lock()
+		r.waiters[reqID] = ch
+		r.waiterMu.Unlock()
+		if err := r.writeJSON(conn, payload); err != nil {
+			r.removeWaiter(reqID, ch)
+			return nil, fmt.Errorf("send %s failed", cmd)
 		}
-		if ec := getInt64(resp, "errcode"); ec != 0 {
-			return nil, fmt.Errorf("%s failed: errcode=%d errmsg=%s", cmd, ec, getStr(resp, "errmsg"))
+		select {
+		case resp := <-ch:
+			r.removeWaiter(reqID, ch)
+			if resp == nil {
+				return nil, fmt.Errorf("%s: empty response", cmd)
+			}
+			ec := getInt64(resp, "errcode")
+			if ec == 0 {
+				return resp, nil
+			}
+			lastErr = fmt.Errorf("%s failed: errcode=%d errmsg=%s", cmd, ec, getStr(resp, "errmsg"))
+			if ec != busyErrcode || attempt == maxBusyRetries {
+				return nil, lastErr
+			}
+			wait := busyRetryWait
+			timer := time.NewTimer(wait)
+			select {
+			case <-timer.C:
+			case <-deadline.C:
+				timer.Stop()
+				return nil, fmt.Errorf("%s: response timeout", cmd)
+			}
+			continue
+		case <-deadline.C:
+			r.removeWaiter(reqID, ch)
+			if lastErr != nil {
+				return nil, lastErr
+			}
+			return nil, fmt.Errorf("%s: response timeout", cmd)
 		}
-		return resp, nil
-	case <-timer.C:
-		return nil, fmt.Errorf("%s: response timeout", cmd)
 	}
+	return nil, lastErr
+}
+
+func (r *aiRuntime) removeWaiter(reqID string, ch chan map[string]any) {
+	r.waiterMu.Lock()
+	if cur, ok := r.waiters[reqID]; ok && cur == ch {
+		delete(r.waiters, reqID)
+	}
+	r.waiterMu.Unlock()
 }
 
 func (r *aiRuntime) heartbeatLoop(ctx context.Context, conn *websocket.Conn) {
@@ -484,6 +516,9 @@ func (r *aiRuntime) handleInboundFrame(body map[string]any, reqID string) {
 	ev := convertAIEvent(body, r.cfg.Name.String(), r.cfg.BotName.String(), time.Now())
 	if ev == nil {
 		return
+	}
+	if r.cfg.DownloadInboundMedia {
+		r.attachInboundMedia(ev)
 	}
 	if reqID != "" {
 		streamID := pendingKey(ev.MessageType, ev.UserID, ev.GroupID) + "_" + randAlnum(10)
@@ -623,6 +658,11 @@ func (r *aiRuntime) handleWebhookCallback(w http.ResponseWriter, req *http.Reque
 	if !r.isDuplicate(payload) {
 		r.handleInboundFrame(payload, "")
 	}
+	if replyText := strings.TrimSpace(r.cfg.PassiveReplyText.String()); replyText != "" {
+		if r.writeWebhookPassiveReply(w, payload, replyText) {
+			return
+		}
+	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	_, _ = io.WriteString(w, "success")
 }
@@ -718,7 +758,7 @@ func extractOutbound(m *Message) (string, []Segment, error) {
 			}
 		case "reply":
 			// Not supported by the AI Bot outbound protocol.
-		case "image":
+		case "image", "voice", "file", "video":
 			images = append(images, seg)
 		default:
 			return "", nil, fmt.Errorf("wecom_ai_bot: unsupported segment type %q", seg.Type)
@@ -834,6 +874,9 @@ func (r *aiRuntime) respondViaWS(p pendingReply, text string, images []Segment) 
 	if len(images) > 0 {
 		items := make([]any, 0, len(images))
 		for _, seg := range images {
+			if seg.Type != "image" {
+				return fmt.Errorf("wecom_ai_bot: %s is not supported by long-connection stream replies", seg.Type)
+			}
 			data, _, err := resolveSegmentMedia(seg)
 			if err != nil {
 				return fmt.Errorf("wecom_ai_bot: image: %w", err)
@@ -903,19 +946,54 @@ func (r *aiRuntime) sendViaWebhook(text string, images []Segment) error {
 		}
 	}
 	for _, seg := range images {
-		data, _, err := resolveSegmentMedia(seg)
+		data, filename, err := resolveSegmentMedia(seg)
 		if err != nil {
-			return fmt.Errorf("wecom_ai_bot: image: %w", err)
+			return fmt.Errorf("wecom_ai_bot: %s: %w", seg.Type, err)
 		}
 		sum := md5.Sum(data)
-		if err := r.webhookPost(map[string]any{
-			"msgtype": "image",
-			"image": map[string]any{
-				"base64": base64.StdEncoding.EncodeToString(data),
-				"md5":    hex.EncodeToString(sum[:]),
-			},
-		}); err != nil {
-			return err
+		switch seg.Type {
+		case "image":
+			if err := r.webhookPost(map[string]any{
+				"msgtype": "image",
+				"image": map[string]any{
+					"base64": base64.StdEncoding.EncodeToString(data),
+					"md5":    hex.EncodeToString(sum[:]),
+				},
+			}); err != nil {
+				return err
+			}
+		case "voice":
+			if err := r.webhookPost(map[string]any{
+				"msgtype": "voice",
+				"voice": map[string]any{
+					"base64": base64.StdEncoding.EncodeToString(data),
+					"md5":    hex.EncodeToString(sum[:]),
+				},
+			}); err != nil {
+				return err
+			}
+		case "file", "video":
+			mediaID, err := r.webhookUploadMedia(seg.Type, filename, data)
+			if err != nil {
+				return err
+			}
+			body := map[string]any{"media_id": mediaID}
+			if seg.Type == "video" {
+				if title := strings.TrimSpace(seg.Data["title"]); title != "" {
+					body["title"] = title
+				}
+				if desc := strings.TrimSpace(seg.Data["description"]); desc != "" {
+					body["description"] = desc
+				}
+			}
+			if err := r.webhookPost(map[string]any{
+				"msgtype": seg.Type,
+				seg.Type:  body,
+			}); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("wecom_ai_bot: unsupported media segment %q", seg.Type)
 		}
 	}
 	return nil

@@ -57,6 +57,12 @@ type weixinRuntime struct {
 
 	dedupMu sync.Mutex
 	seen    map[string]time.Time
+
+	loginMu sync.Mutex
+	login   loginFlowState
+
+	ticketMu      sync.Mutex
+	typingTickets map[string]string
 }
 
 func newWeixinRuntime(cfg InstanceConfig, adapter *pluginAdapter) *weixinRuntime {
@@ -64,12 +70,24 @@ func newWeixinRuntime(cfg InstanceConfig, adapter *pluginAdapter) *weixinRuntime
 	for k, v := range cfg.ContextTokens {
 		contexts[k] = v
 	}
+	syncBuf := cfg.SyncBuf.String()
+	if path := strings.TrimSpace(cfg.StateFile.String()); path != "" {
+		if st, err := loadPersistedState(path); err == nil {
+			if strings.TrimSpace(st.SyncBuf) != "" {
+				syncBuf = st.SyncBuf
+			}
+			for k, v := range st.ContextTokens {
+				contexts[k] = v
+			}
+		}
+	}
 	return &weixinRuntime{
-		cfg:      cfg,
-		adapter:  adapter,
-		syncBuf:  cfg.SyncBuf.String(),
-		contexts: contexts,
-		seen:     map[string]time.Time{},
+		cfg:           cfg,
+		adapter:       adapter,
+		syncBuf:       syncBuf,
+		contexts:      contexts,
+		seen:          map[string]time.Time{},
+		typingTickets: map[string]string{},
 	}
 }
 
@@ -112,6 +130,9 @@ func (r *weixinRuntime) start() error {
 	nick := r.cfg.AccountID.String()
 	if nick == "" {
 		nick = r.cfg.Name.String()
+	}
+	if strings.TrimSpace(r.cfg.StateFile.String()) != "" {
+		r.persistState()
 	}
 	r.adapter.emitBotConnected(r.cfg.Name.String(), nick)
 	r.logf("info", "polling started")
@@ -205,14 +226,30 @@ func (r *weixinRuntime) currentSyncBuf() string {
 
 func (r *weixinRuntime) setSyncBuf(v string) {
 	r.syncMu.Lock()
+	changed := r.syncBuf != v
 	r.syncBuf = v
 	r.syncMu.Unlock()
+	if changed {
+		r.persistState()
+	}
 }
 
 func (r *weixinRuntime) setContextToken(userID, token string) {
+	userID = strings.TrimSpace(userID)
+	token = strings.TrimSpace(token)
+	if userID == "" || token == "" {
+		return
+	}
 	r.ctxMu.Lock()
+	changed := r.contexts[userID] != token
 	r.contexts[userID] = token
+	if !changed {
+		// Still persist once when the state file does not exist yet.
+	}
 	r.ctxMu.Unlock()
+	if changed {
+		r.persistState()
+	}
 }
 
 func (r *weixinRuntime) getContextToken(userID string) string {
@@ -223,8 +260,12 @@ func (r *weixinRuntime) getContextToken(userID string) string {
 
 func (r *weixinRuntime) clearContextTokens() {
 	r.ctxMu.Lock()
+	had := len(r.contexts) > 0
 	r.contexts = map[string]string{}
 	r.ctxMu.Unlock()
+	if had {
+		r.persistState()
+	}
 }
 
 func (r *weixinRuntime) contextTokenCount() int {
@@ -314,18 +355,22 @@ func (r *weixinRuntime) pollOnce(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return nil
 		}
-		r.handleInbound(asMap(raw))
+		r.handleInbound(ctx, asMap(raw))
 	}
 	return nil
 }
 
-func (r *weixinRuntime) handleInbound(msg map[string]any) {
+func (r *weixinRuntime) handleInbound(ctx context.Context, msg map[string]any) {
 	fromUser := strings.TrimSpace(getStr(msg, "from_user_id"))
 	if fromUser == "" {
 		return
 	}
-	if ctxToken := strings.TrimSpace(getStr(msg, "context_token")); ctxToken != "" {
+	ctxToken := strings.TrimSpace(getStr(msg, "context_token"))
+	if ctxToken != "" {
 		r.setContextToken(fromUser, ctxToken)
+		if gid := strings.TrimSpace(getStr(msg, "group_id", "chat_id", "room_id")); gid != "" {
+			r.setContextToken(gid, ctxToken)
+		}
 	}
 	if r.cfg.AccountID != "" && fromUser == r.cfg.AccountID.String() {
 		return
@@ -351,6 +396,9 @@ func (r *weixinRuntime) handleInbound(msg map[string]any) {
 	ev := convertWeixinOCEvent(r.cfg, msg, time.Now())
 	if ev == nil {
 		return
+	}
+	if r.cfg.DownloadInboundMedia {
+		r.attachInboundMedia(ctx, ev)
 	}
 	r.adapter.emitEvent(*ev)
 }
@@ -533,22 +581,26 @@ func (r *weixinRuntime) prepareMediaItem(ctx context.Context, userID string, seg
 	}
 }
 
-func (r *weixinRuntime) sendItems(ctx context.Context, userID string, items []any) (*SentMessage, error) {
-	contextToken := r.getContextToken(userID)
+func (r *weixinRuntime) sendItems(ctx context.Context, targetID string, items []any, ref map[string]any) (*SentMessage, error) {
+	contextToken := r.getContextToken(targetID)
 	if contextToken == "" {
-		return nil, fmt.Errorf("weixin_oc: context token missing for %s; wait for an inbound message to refresh context_token", userID)
+		return nil, fmt.Errorf("weixin_oc: context token missing for %s; wait for an inbound message to refresh context_token", targetID)
+	}
+	msg := map[string]any{
+		"from_user_id":  "",
+		"to_user_id":    targetID,
+		"client_id":     randomHex(16),
+		"message_type":  2,
+		"message_state": 2,
+		"context_token": contextToken,
+		"item_list":     items,
+	}
+	if len(ref) > 0 {
+		msg["ref_msg"] = ref
 	}
 	payload := map[string]any{
 		"base_info": ilinkBaseInfo(),
-		"msg": map[string]any{
-			"from_user_id":  "",
-			"to_user_id":    userID,
-			"client_id":     randomHex(16),
-			"message_type":  2,
-			"message_state": 2,
-			"context_token": contextToken,
-			"item_list":     items,
-		},
+		"msg":       msg,
 	}
 	timeout := time.Duration(r.cfg.apiTimeoutMS()) * time.Millisecond
 	resp, err := r.requestJSON(ctx, http.MethodPost, "ilink/bot/sendmessage", nil, payload, true, timeout)
@@ -567,19 +619,29 @@ func (r *weixinRuntime) sendItems(ctx context.Context, userID string, items []an
 
 func (r *weixinRuntime) send(target MessageTarget, m *Message) (*SentMessage, error) {
 	targetType := strings.ToLower(strings.TrimSpace(target.Type))
-	if targetType == "group" {
-		return nil, errors.New("weixin_oc: group targets are not supported")
+	if targetType == "" {
+		if strings.TrimSpace(target.GroupID) != "" {
+			targetType = "group"
+		} else {
+			targetType = "private"
+		}
 	}
-	if targetType != "" && targetType != "private" {
+	if targetType != "group" && targetType != "private" {
 		return nil, fmt.Errorf("weixin_oc: unsupported target type %q", target.Type)
 	}
-	userID := strings.TrimSpace(target.UserID)
-	if userID == "" {
+	targetID := strings.TrimSpace(target.UserID)
+	if targetType == "group" {
+		targetID = strings.TrimSpace(target.GroupID)
+		if targetID == "" {
+			return nil, errors.New("weixin_oc: target.group_id is required")
+		}
+	} else if targetID == "" {
 		return nil, errors.New("weixin_oc: target.user_id is required")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	items := make([]any, 0, len(m.Segments))
+	var ref map[string]any
 	var textBuf strings.Builder
 	flushText := func() {
 		if textBuf.Len() > 0 {
@@ -600,7 +662,19 @@ func (r *weixinRuntime) send(target MessageTarget, m *Message) (*SentMessage, er
 				textBuf.WriteString("@" + mention + " ")
 			}
 		case "reply":
-			// Quoted replies are not part of the iLink sendmessage item list.
+			// Quoted replies are sent best-effort as msg.ref_msg; the protocol
+			// support depends on the iLink server version.
+			refID := strings.TrimSpace(firstNonEmptyStr(seg.Data["id"], seg.Data["message_id"], seg.Data["seq"]))
+			if refID != "" {
+				ref = map[string]any{"message_id": refID}
+				if text := strings.TrimSpace(seg.Data["text"]); text != "" {
+					ref["message_item"] = map[string]any{
+						"message_id": refID,
+						"type":       1,
+						"text_item":  map[string]any{"text": text},
+					}
+				}
+			}
 		case "image", "file", "video":
 			flushText()
 			uploadType, itemType := 1, 2
@@ -609,7 +683,7 @@ func (r *weixinRuntime) send(target MessageTarget, m *Message) (*SentMessage, er
 			} else if seg.Type == "file" {
 				uploadType, itemType = 3, 4
 			}
-			item, err := r.prepareMediaItem(ctx, userID, seg, uploadType, itemType)
+			item, err := r.prepareMediaItem(ctx, targetID, seg, uploadType, itemType)
 			if err != nil {
 				return nil, err
 			}
@@ -622,7 +696,7 @@ func (r *weixinRuntime) send(target MessageTarget, m *Message) (*SentMessage, er
 	if len(items) == 0 {
 		return nil, errors.New("weixin_oc: message has no sendable segments")
 	}
-	return r.sendItems(ctx, userID, items)
+	return r.sendItems(ctx, targetID, items, ref)
 }
 
 // ---- plugin adapter ----
@@ -810,6 +884,53 @@ func (a *pluginAdapter) API(payload []byte) (any, error) {
 			"context_token_count":  rt.contextTokenCount(),
 			"api_timeout_ms":       rt.cfg.apiTimeoutMS(),
 			"long_poll_timeout_ms": rt.cfg.longPollMS(),
+			"state_file_set":       strings.TrimSpace(rt.cfg.StateFile.String()) != "",
+			"login_state":          rt.loginSnapshot()["state"],
+			"media_dir_set":        strings.TrimSpace(rt.cfg.MediaDir.String()) != "",
+		}, nil
+	case "login_qr_get", "get_bot_qrcode":
+		return rt.fetchLoginQRCode(context.Background())
+	case "login_qr_poll", "get_qrcode_status":
+		params := map[string]any{}
+		if len(req.Params) > 0 {
+			_ = json.Unmarshal(req.Params, &params)
+		}
+		return rt.pollLoginQRCode(context.Background(), getStr(params, "qrcode"), getStr(params, "verify_code", "code"))
+	case "login_state":
+		return rt.loginSnapshot(), nil
+	case "send_typing", "typing":
+		params := map[string]any{}
+		if len(req.Params) > 0 {
+			_ = json.Unmarshal(req.Params, &params)
+		}
+		userID := strings.TrimSpace(firstNonEmptyStr(getStr(params, "user_id"), getStr(params, "to_user_id")))
+		return rt.sendTyping(context.Background(), userID, parseTypingStatus(params["status"]))
+	case "get_config":
+		params := map[string]any{}
+		if len(req.Params) > 0 {
+			_ = json.Unmarshal(req.Params, &params)
+		}
+		return rt.getConfig(context.Background(), getStr(params, "user_id", "ilink_user_id"))
+	case "download_media":
+		params := map[string]any{}
+		if len(req.Params) > 0 {
+			_ = json.Unmarshal(req.Params, &params)
+		}
+		ref := strings.TrimSpace(getStr(params, "url"))
+		if ref == "" {
+			if enc := strings.TrimSpace(getStr(params, "encrypt_query_param")); enc != "" {
+				ref = buildCDNDownloadURL(rt.cfg.CDNBaseURL.String(), enc)
+			}
+		}
+		data, err := rt.downloadInboundMedia(context.Background(), getStr(params, "type"), ref, getStr(params, "aes_key", "aeskey"))
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"ok":          true,
+			"size":        len(data),
+			"mime":        guessMediaMime(getStr(params, "type"), getStr(params, "name"), data),
+			"data_base64": base64.StdEncoding.EncodeToString(data),
 		}, nil
 	case "get_login_info":
 		userID := rt.cfg.AccountID.String()

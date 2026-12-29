@@ -93,7 +93,7 @@ func TestParseConfigValidationErrors(t *testing.T) {
 		{"bad key", func(m map[string]any) { m["encoding_aes_key"] = "bad" }},
 		{"bad port", func(m map[string]any) { m["port"] = 70000 }},
 		{"bad agent", func(m map[string]any) { m["agent_id"] = "abc" }},
-		{"kf unsupported", func(m map[string]any) { m["kf_name"] = "kf" }},
+		{"bad kf whitespace", func(m map[string]any) { m["kf_name"] = "kf bad" }},
 	}
 	for _, tc := range cases {
 		m := base()

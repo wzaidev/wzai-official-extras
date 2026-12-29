@@ -163,6 +163,9 @@ type EventPayload struct {
 	OperatorID  string `json:"operator_id,omitempty"`
 	Flag        string `json:"flag,omitempty"`
 	Comment     string `json:"comment,omitempty"`
+
+	CW        string `json:"cw,omitempty"`
+	Sensitive bool   `json:"sensitive,omitempty"`
 }
 
 func firstNonEmpty(values ...string) string {

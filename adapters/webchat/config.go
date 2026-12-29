@@ -12,10 +12,14 @@ const (
 )
 
 type InstanceConfig struct {
-	Name  string `json:"name"`
-	Host  string `json:"host"`
-	Port  int    `json:"port"`
-	Token string `json:"token"`
+	Name           string `json:"name"`
+	Host           string `json:"host"`
+	Port           int    `json:"port"`
+	Token          string `json:"token"`
+	HistoryPath    string `json:"history_path"`
+	MaxHistory     int    `json:"max_history"`
+	MediaDir       string `json:"media_dir"`
+	MaxUploadBytes int64  `json:"max_upload_bytes"`
 }
 
 type AdapterField struct {
@@ -38,9 +42,11 @@ type AdapterSchema struct {
 func adapterSchema() AdapterSchema {
 	return AdapterSchema{
 		InstanceDefault: map[string]any{
-			"name": "webchat",
-			"host": "127.0.0.1",
-			"port": 18080,
+			"name":             "webchat",
+			"host":             "127.0.0.1",
+			"port":             18080,
+			"max_history":      200,
+			"max_upload_bytes": 10485760,
 		},
 		InstanceFields: []AdapterField{
 			{Key: "name", Label: "Instance name", Type: "text", Placeholder: "webchat",
@@ -51,6 +57,14 @@ func adapterSchema() AdapterSchema {
 				Description: "Pick a port that does not collide with the wzai WebUI (default WebUI port is 6185)."},
 			{Key: "token", Label: "Access token", Type: "secret",
 				Description: "Optional bearer token required by /api/* and /ws. Empty means no authentication."},
+			{Key: "history_path", Label: "History data file", Type: "text",
+				Description: "Optional JSON file path for persistent chat history (atomic write). Empty keeps history in memory."},
+			{Key: "max_history", Label: "Max history entries", Type: "number", Default: 200,
+				Description: "Maximum retained history entries (1..5000)."},
+			{Key: "media_dir", Label: "Uploaded media directory", Type: "text",
+				Description: "Optional directory to persist uploaded attachments; empty keeps them in memory."},
+			{Key: "max_upload_bytes", Label: "Max upload size (bytes)", Type: "number", Default: 10485760,
+				Description: "Maximum attachment upload size in bytes (1..67108864)."},
 		},
 	}
 }
@@ -100,6 +114,14 @@ func normalizeInstance(c *InstanceConfig, index int) {
 		c.Port = 18080
 	}
 	c.Token = strings.TrimSpace(c.Token)
+	c.HistoryPath = strings.TrimSpace(c.HistoryPath)
+	c.MediaDir = strings.TrimSpace(c.MediaDir)
+	if c.MaxHistory <= 0 {
+		c.MaxHistory = 200
+	}
+	if c.MaxUploadBytes <= 0 {
+		c.MaxUploadBytes = 10 << 20
+	}
 }
 
 func validateInstance(c InstanceConfig, index int) error {
@@ -109,6 +131,12 @@ func validateInstance(c InstanceConfig, index int) error {
 	}
 	if strings.TrimSpace(c.Host) == "" {
 		return fmt.Errorf("%s.host is required", prefix)
+	}
+	if c.MaxHistory < 1 || c.MaxHistory > 5000 {
+		return fmt.Errorf("%s.max_history must be between 1 and 5000", prefix)
+	}
+	if c.MaxUploadBytes < 1 || c.MaxUploadBytes > 64<<20 {
+		return fmt.Errorf("%s.max_upload_bytes must be between 1 and 67108864", prefix)
 	}
 	return nil
 }

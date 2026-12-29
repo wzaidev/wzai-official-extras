@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -135,8 +136,9 @@ func TestWebhookEventFlowSecurityAndDedup(t *testing.T) {
 		t.Fatalf("bad signature status=%d", rec.Code)
 	}
 	// Valid signature -> 200 opcode 12 and event queued.
+	nowTS := strconv.FormatInt(time.Now().Unix(), 10)
 	rec = httptest.NewRecorder()
-	in.handleWebhook(rec, signedRequest(t, secret, "1700000000", eventBody))
+	in.handleWebhook(rec, signedRequest(t, secret, nowTS, eventBody))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"opcode":12`) {
 		t.Fatalf("valid event status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -157,7 +159,7 @@ func TestWebhookEventFlowSecurityAndDedup(t *testing.T) {
 	}
 	// Duplicate event id -> ack without queueing.
 	rec = httptest.NewRecorder()
-	in.handleWebhook(rec, signedRequest(t, secret, "1700000000", eventBody))
+	in.handleWebhook(rec, signedRequest(t, secret, nowTS, eventBody))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("duplicate status=%d", rec.Code)
 	}

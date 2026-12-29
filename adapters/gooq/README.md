@@ -97,6 +97,10 @@ adapters:
         verification_timeout_seconds: 0
         reconnect: true
         reconnect_interval_seconds: 3
+        reconnect_max_interval_seconds: 30
+        download_inbound_media: false
+        media_dir: ""
+        max_media_bytes: 20971520
 ```
 
 Validation requires: non-empty unique `name` (no path separators/control chars),
@@ -131,8 +135,15 @@ Methods handled by `plugin_call(method, payload)`:
   `face`. Returns `{"result":{"message_id":"..."}}` or `{"error":"..."}`.
 - `adapter.api` — payload `{"bot_id","action","params"}`; supports `delete_msg`
   (recall, using recent target cache when `group_id`/`user_id` omitted),
-  `get_login_info`, `get_status`/`bot.status`; unknown action returns
-  `{"error":"gooq: api <name> not supported"}`.
+  `get_login_info`, `get_status`/`bot.status`, `download_media`
+  (`resource_id`/`file_id`/`url`, optional `group_id`/`user_id`/`hash`/`name`,
+  returns base64/size/mime and saves to `media_dir` when configured),
+  `renew_session`, group operations `set_group_name`, `set_member_card`,
+  `set_member_mute` (`duration_seconds`), `set_member_admin`,
+  `set_group_whole_mute`, and nudges `send_nudge`/`poke`/`group_poke`/
+  `friend_poke` (`group_id`+`target_id` or `user_id`, optional `is_self`).
+  Operations unsupported by the active gooq client return an explicit error;
+  unknown action returns `{"error":"gooq: api <name> not supported"}`.
 - `adapter.poll` — drains the thread-safe bounded emit queue and returns
   `{"host":[...]}` (`{"host":[]}` when empty). Never blocks.
 
@@ -161,9 +172,28 @@ slice swap.
   `quote_id`; notices carry `notice_type`/`sub_type`/`operator_id`, requests
   carry `request_type`/`flag`/`comment`. Self-mirrored messages are dropped.
   Inbound recalls, pokes, member changes, admin changes, group disband/rename,
-  reactions and friend/group-join requests are converted to `notice.*` /
-  `request.*` events.
+  reactions, group member/whole mute, group invite requests/invitations,
+  friend join requests, friend file uploads/deletions, pin changes and DND
+  changes are converted to `notice.*` / `request.*` events.
 
 `adapter.stop` stops connection goroutines (bounded wait), drains and returns
 disconnect emits in its synchronous `host` array, and clears the queue so no
 stale events leak into a later restart.
+
+### Media, reconnect and session renewal
+
+- With `download_inbound_media: true`, inbound `image`/`record`/`video`/`file`
+  segments are resolved through gooq (`GetDownloadURL`, falling back to group /
+  private file download URL APIs), fetched with a `max_media_bytes` bound
+  (default 20 MiB, validated 1 KiB–100 MiB), attached as `attachment.data` with
+  `mime`/`size` metadata, and optionally written atomically with `0600`
+  permissions into `media_dir`.
+- Reconnect uses bounded exponential backoff from `reconnect_interval_seconds`
+  up to `reconnect_max_interval_seconds` (default 30s), resetting after a
+  successful login. `get_status`/`bot.status` reports `reconnect_attempts`,
+  `last_error`, `last_connected_at`, media limits and (when available) session
+  maintenance phase/busy/success counters.
+- Session renewal failures report `SessionMaintenanceError.Code`; `renew_session`
+  can trigger an explicit renewal. Rate/verification limits are enforced by the
+  embedded gooq library. Inbound media download is opt-in because gooq media
+  URLs may be short-lived and large.

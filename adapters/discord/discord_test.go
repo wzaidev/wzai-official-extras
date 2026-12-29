@@ -71,6 +71,8 @@ func newDiscordFakeServer(t *testing.T) (*httptest.Server, *discordFake) {
 		fake.requests = append(fake.requests, discordReq{Path: r.URL.Path, Body: string(body), ContentType: r.Header.Get("Content-Type"), Auth: r.Header.Get("Authorization")})
 		fake.mu.Unlock()
 		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/files/a.pdf":
+			_, _ = w.Write([]byte("PDFDATA"))
 		case r.Method == http.MethodGet && r.URL.Path == "/guilds/g1":
 			_, _ = w.Write([]byte(`{"id":"g1","owner_id":"owner1"}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/guilds/g1/roles":
@@ -267,6 +269,248 @@ func TestDiscordSend(t *testing.T) {
 	empty, _ := parseOutgoingMessage(json.RawMessage(`{"segments":[]}`))
 	if _, err := d.send(context.Background(), MessageTarget{Type: "group", GroupID: "123"}, empty); err == nil {
 		t.Fatal("empty message should fail")
+	}
+}
+
+func TestDiscordEmbedsStickersFilesAndNotices(t *testing.T) {
+	srv, _ := newDiscordFakeServer(t)
+	cfg := InstanceConfig{Name: "dc", DiscordToken: "abc", APIBase: srv.URL}
+	d := newPlatformConn(cfg, newPluginAdapter()).(*discordConn)
+	d.botID = "999"
+
+	raw := json.RawMessage(`{
+		"id":"m-e1","channel_id":"123","guild_id":"g1","content":"look",
+		"author":{"id":"7","username":"alice"},
+		"embeds":[{"title":"Embed Title","description":"Embed Desc","url":"https://e.example","fields":[{"name":"K","value":"V"}],"footer":{"text":"Foot"}}],
+		"stickers":[{"id":"st1","name":"Wave","description":"waving","tags":"wave"}],
+		"attachments":[
+			{"id":"att-doc","filename":"report.pdf","content_type":"application/pdf","url":"https://cdn.example/report.pdf","size":2048},
+			{"id":"att-img","filename":"a.png","content_type":"image/png","url":"https://cdn.example/a.png","size":10}
+		]
+	}`)
+	ev := d.convertMessage(context.Background(), raw)
+	if ev == nil {
+		t.Fatal("nil event")
+	}
+	if !strings.Contains(ev.Text, "Embed Title") || !strings.Contains(ev.Text, "Embed Desc") || !strings.Contains(ev.Text, "K: V") || !strings.Contains(ev.Text, "Foot") || !strings.Contains(ev.Text, "[sticker] Wave") {
+		t.Fatalf("embed/sticker text missing: %q", ev.Text)
+	}
+	var fileSeg, imgSeg *Segment
+	for i := range ev.Message.Segments {
+		s := &ev.Message.Segments[i]
+		if s.Type == "file" {
+			fileSeg = s
+		}
+		if s.Type == "image" {
+			imgSeg = s
+		}
+	}
+	if fileSeg == nil || fileSeg.Attach == nil || fileSeg.Data["name"] != "report.pdf" || fileSeg.Data["mime"] != "application/pdf" || fileSeg.Data["size"] != "2048" {
+		t.Fatalf("bad file attachment: %+v", fileSeg)
+	}
+	if imgSeg == nil || imgSeg.Attach == nil || imgSeg.Attach.URL != "https://cdn.example/a.png" {
+		t.Fatalf("bad image attachment: %+v", imgSeg)
+	}
+
+	// MESSAGE_UPDATE notice
+	upd := json.RawMessage(`{"id":"m-e1","channel_id":"123","guild_id":"g1","content":"edited text","edited_timestamp":"2024-01-02T00:00:00Z","author":{"id":"7","username":"alice"}}`)
+	uev := d.convertMessageUpdate(upd)
+	if uev == nil || uev.Kind != "notice" || uev.NoticeType != "message_update" || uev.MessageID != "m-e1" || uev.Text != "edited text" || uev.GroupID != "123" {
+		t.Fatalf("bad update notice: %+v", uev)
+	}
+	// self update skipped
+	selfUpd := json.RawMessage(`{"id":"m-e2","channel_id":"123","content":"x","author":{"id":"999","username":"mybot"}}`)
+	if d.convertMessageUpdate(selfUpd) != nil {
+		t.Fatal("self update should be skipped")
+	}
+	// MESSAGE_DELETE notice
+	dev := d.convertMessageDelete(json.RawMessage(`{"id":"m-e1","channel_id":"123","guild_id":"g1"}`))
+	if dev == nil || dev.Kind != "notice" || dev.NoticeType != "message_delete" || dev.MessageID != "m-e1" || dev.GroupID != "123" {
+		t.Fatalf("bad delete notice: %+v", dev)
+	}
+}
+
+func TestDiscordSplitAndNonImageUpload(t *testing.T) {
+	parts := splitDiscordContent(strings.Repeat("a ", 1200), 2000)
+	if len(parts) < 2 {
+		t.Fatalf("expected split: %d", len(parts))
+	}
+	for _, p := range parts {
+		if len([]rune(p)) > 2000 {
+			t.Fatalf("chunk too long: %d", len([]rune(p)))
+		}
+	}
+	parts = splitDiscordContent("hello <@123456789012345678> "+strings.Repeat("x", 1990), 2000)
+	for _, p := range parts {
+		if len([]rune(p)) > 2000 {
+			t.Fatalf("mention chunk too long: %d", len([]rune(p)))
+		}
+	}
+	if strings.Contains(parts[0], "<@123456789012345678") && !strings.Contains(parts[0], ">") {
+		t.Fatalf("mention token split across chunks: %q", parts[0])
+	}
+
+	srv, fake := newDiscordFakeServer(t)
+	cfg := InstanceConfig{Name: "dc", DiscordToken: "abc", APIBase: srv.URL}
+	d := newPlatformConn(cfg, newPluginAdapter()).(*discordConn)
+	d.botID = "999"
+
+	longMsg, _ := parseOutgoingMessage(json.RawMessage(`{"segments":[
+		{"type":"reply","data":{"id":"41"}},
+		{"type":"text","data":{"text":"` + strings.Repeat("word ", 600) + `"}},
+		{"type":"at","data":{"qq":"7"}}
+	]}`))
+	if sent, err := d.send(context.Background(), MessageTarget{Type: "group", GroupID: "123"}, longMsg); err != nil || sent.MessageID == "" {
+		t.Fatalf("split send failed: %v %+v", err, sent)
+	}
+	fake.mu.Lock()
+	var posts []map[string]any
+	for _, r := range fake.requests {
+		if r.Path == "/channels/123/messages" && strings.HasPrefix(r.ContentType, "application/json") {
+			var body map[string]any
+			_ = json.Unmarshal([]byte(r.Body), &body)
+			posts = append(posts, body)
+		}
+	}
+	fake.mu.Unlock()
+	if len(posts) < 2 {
+		t.Fatalf("expected multiple posts, got %d", len(posts))
+	}
+	if _, ok := posts[0]["message_reference"]; !ok {
+		t.Fatalf("first split should preserve reply: %v", posts[0])
+	}
+	if _, ok := posts[1]["message_reference"]; ok {
+		t.Fatalf("later split should not repeat reply: %v", posts[1])
+	}
+	for _, p := range posts {
+		if len([]rune(toStr(p["content"]))) > 2000 {
+			t.Fatalf("post content too long")
+		}
+	}
+	lastContent := toStr(posts[len(posts)-1]["content"])
+	if !strings.HasSuffix(lastContent, "<@7>") {
+		t.Fatalf("mention lost in split: %q", lastContent)
+	}
+
+	// non-image bytes and URL using multipart
+	fileMsg, _ := parseOutgoingMessage(json.RawMessage(`{"segments":[
+		{"type":"text","data":{"text":"doc"}},
+		{"type":"file","data":{},"attachment":{"data":"UERGREFUQQ==","name":"report.pdf","mime":"application/pdf"}},
+		{"type":"file","data":{"url":"` + srv.URL + `/files/a.pdf","name":"a.pdf"}}
+	]}`))
+	if sent, err := d.send(context.Background(), MessageTarget{Type: "group", GroupID: "123"}, fileMsg); err != nil || sent.MessageID == "" {
+		t.Fatalf("file send failed: %v %+v", err, sent)
+	}
+	fake.mu.Lock()
+	mp := fake.requests[len(fake.requests)-1]
+	fake.mu.Unlock()
+	if !strings.HasPrefix(mp.ContentType, "multipart/form-data") || !strings.Contains(mp.Body, "report.pdf") || !strings.Contains(mp.Body, "PDFDATA") || !strings.Contains(mp.Body, "a.pdf") {
+		t.Fatalf("bad non-image multipart: %+v", mp)
+	}
+}
+
+func TestDiscordResumeSession(t *testing.T) {
+	var mu sync.Mutex
+	connCount := 0
+	var resumePayload map[string]any
+	var wsURL string
+	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		mu.Lock()
+		connCount++
+		n := connCount
+		mu.Unlock()
+		_ = conn.WriteJSON(map[string]any{"op": 10, "d": map[string]any{"heartbeat_interval": 60000}})
+		var handshake map[string]any
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		if err := conn.ReadJSON(&handshake); err != nil {
+			return
+		}
+		if n == 1 {
+			if toStr(handshake["op"]) != "2" {
+				return
+			}
+			_ = conn.WriteJSON(map[string]any{
+				"op": 0, "s": 1, "t": "READY",
+				"d": map[string]any{
+					"user":               map[string]any{"id": "999", "username": "mybot"},
+					"session_id":         "sess-resume",
+					"resume_gateway_url": wsURL,
+				},
+			})
+			time.Sleep(50 * time.Millisecond)
+			_ = conn.WriteJSON(map[string]any{"op": 7, "d": nil})
+			time.Sleep(20 * time.Millisecond)
+			return
+		}
+		mu.Lock()
+		resumePayload = handshake
+		mu.Unlock()
+		_ = conn.WriteJSON(map[string]any{"op": 0, "s": 5, "t": "RESUMED", "d": map[string]any{}})
+		_ = conn.WriteJSON(map[string]any{
+			"op": 0, "s": 6, "t": "MESSAGE_CREATE",
+			"d": map[string]any{
+				"id": "m-resume", "channel_id": "123", "guild_id": "g1", "content": "after resume",
+				"author": map[string]any{"id": "7", "username": "alice"},
+			},
+		})
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+	wsURL = "ws" + strings.TrimPrefix(srv.URL, "http") + "/gateway"
+
+	cfg := InstanceConfig{Name: "dc", DiscordToken: "abc", APIBase: srv.URL, GatewayURL: wsURL}
+	a := newPluginAdapter()
+	d := newPlatformConn(cfg, a).(*discordConn)
+	if err := d.run(context.Background()); err == nil {
+		t.Fatal("first run should end on op7")
+	}
+	// second run should resume with stored session id/seq
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- d.run(ctx) }()
+	deadline := time.Now().Add(2 * time.Second)
+	got := false
+	for time.Now().Before(deadline) && !got {
+		for _, call := range a.Poll() {
+			var p map[string]any
+			_ = json.Unmarshal(call.Payload, &p)
+			if p["action"] == "event" {
+				ev := asMap(p["event"])
+				if toStr(ev["message_id"]) == "m-resume" {
+					got = true
+				}
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+	}
+	mu.Lock()
+	rp := resumePayload
+	mu.Unlock()
+	if toStr(rp["op"]) != "6" {
+		t.Fatalf("expected op6 resume, got %v", rp)
+	}
+	data := asMap(rp["d"])
+	if toStr(data["session_id"]) != "sess-resume" || toStr(data["seq"]) != "1" {
+		t.Fatalf("bad resume payload: %v", rp)
+	}
+	if !got {
+		t.Fatal("message after resume not emitted")
 	}
 }
 

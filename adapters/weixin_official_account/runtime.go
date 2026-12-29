@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha1"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
@@ -226,6 +227,59 @@ func (r *officialRuntime) handleCallback(w http.ResponseWriter, req *http.Reques
 		if ev := convertOfficialMessage(r.cfg, msg, time.Now()); ev != nil {
 			r.adapter.emitEvent(*ev)
 		}
+	}
+	replyType := r.cfg.PassiveReplyType.String()
+	if replyType == "" && strings.TrimSpace(r.cfg.PassiveReplyText.String()) != "" {
+		replyType = "text"
+	}
+	if replyType != "" && msg.FromUserName != "" {
+		now := time.Now().Unix()
+		reply := PassiveReply{
+			ToUser:     msg.FromUserName,
+			FromUser:   msg.ToUserName,
+			CreateTime: now,
+			MsgType:    replyType,
+		}
+		switch replyType {
+		case "text":
+			reply.Content = r.cfg.PassiveReplyText.String()
+		case "image":
+			reply.MediaID = r.cfg.PassiveReplyMediaID.String()
+		case "news":
+			reply.Articles = []NewsArticle{{
+				Title:       r.cfg.PassiveReplyTitle.String(),
+				Description: r.cfg.PassiveReplyDesc.String(),
+				PicURL:      r.cfg.PassiveReplyPicURL.String(),
+				URL:         r.cfg.PassiveReplyURL.String(),
+			}}
+		}
+		if reply.FromUser == "" {
+			reply.FromUser = r.cfg.AppID.String()
+		}
+		plainReply, err := buildOfficialPassiveReplyXML(reply)
+		if err != nil {
+			r.logf("warn", "build passive reply failed: %v", err)
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			_, _ = io.WriteString(w, "success")
+			return
+		}
+		if r.cfg.passiveReplyEncrypt() {
+			ts := strconv.FormatInt(now, 10)
+			nonce := randomNonce(8)
+			envelope, err := encryptOfficialPassiveReply(plainReply, r.cfg.Token.String(), r.cfg.AppID.String(), ts, nonce, r.key)
+			if err != nil {
+				r.logf("warn", "encrypt passive reply failed: %v", err)
+				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+				_, _ = io.WriteString(w, "success")
+				return
+			}
+			w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+			_, _ = io.WriteString(w, envelope)
+			return
+		}
+		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+		_, _ = w.Write(plainReply)
+		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	_, _ = io.WriteString(w, "success")
@@ -498,6 +552,92 @@ func (r *officialRuntime) uploadMedia(mediaType, filename string, data []byte) (
 	return out.MediaID, nil
 }
 
+func (r *officialRuntime) sendMediaMessage(userID, msgType, mediaID, title, description string) (string, error) {
+	token, err := r.getAccessToken()
+	if err != nil {
+		return "", err
+	}
+	q := url.Values{}
+	q.Set("access_token", token)
+	endpoint := r.apiBase() + "message/custom/send?" + q.Encode()
+	payload := map[string]any{
+		"touser":  userID,
+		"msgtype": msgType,
+	}
+	body := map[string]any{"media_id": mediaID}
+	if msgType == "video" {
+		if title != "" {
+			body["title"] = title
+		}
+		if description != "" {
+			body["description"] = description
+		}
+	}
+	payload[msgType] = body
+	var resp officialAPIResp
+	if err := r.doJSON(http.MethodPost, endpoint, payload, &resp); err != nil {
+		return "", err
+	}
+	if resp.Errcode != 0 {
+		return "", fmt.Errorf("weixin_official_account api error: errcode=%d errmsg=%s", resp.Errcode, resp.Errmsg)
+	}
+	if resp.MsgID != "" {
+		return resp.MsgID, nil
+	}
+	return fmt.Sprintf("wxoa-%d", time.Now().UnixNano()), nil
+}
+
+// downloadMedia fetches temporary media via media/get with a bounded body.
+func (r *officialRuntime) downloadMedia(mediaID string) ([]byte, string, error) {
+	mediaID = strings.TrimSpace(mediaID)
+	if mediaID == "" {
+		return nil, "", errors.New("weixin_official_account: media_id is required")
+	}
+	token, err := r.getAccessToken()
+	if err != nil {
+		return nil, "", err
+	}
+	q := url.Values{}
+	q.Set("access_token", token)
+	q.Set("media_id", mediaID)
+	endpoint := r.apiBase() + "media/get?" + q.Encode()
+	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	resp, err := r.httpClient().Do(req)
+	if err != nil {
+		return nil, "", fmt.Errorf("weixin_official_account api request failed: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, "", fmt.Errorf("weixin_official_account api HTTP %d", resp.StatusCode)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxMediaBytes+1))
+	if err != nil {
+		return nil, "", fmt.Errorf("weixin_official_account media read failed: %w", err)
+	}
+	if int64(len(raw)) > maxMediaBytes {
+		return nil, "", errors.New("weixin_official_account: media too large")
+	}
+	ct := resp.Header.Get("Content-Type")
+	lowerCT := strings.ToLower(ct)
+	trimmed := bytes.TrimSpace(raw)
+	if strings.Contains(lowerCT, "json") || strings.Contains(lowerCT, "text/plain") || bytes.HasPrefix(trimmed, []byte("{")) {
+		var respErr officialAPIResp
+		if err := json.Unmarshal(trimmed, &respErr); err == nil && (respErr.Errcode != 0 || respErr.Errmsg != "") {
+			return nil, "", fmt.Errorf("weixin_official_account api error: errcode=%d errmsg=%s", respErr.Errcode, respErr.Errmsg)
+		}
+		if bytes.HasPrefix(trimmed, []byte("{")) {
+			return nil, "", errors.New("weixin_official_account api error: unexpected JSON media response")
+		}
+	}
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	return raw, ct, nil
+}
+
 func (r *officialRuntime) sendImage(userID, mediaID string) (string, error) {
 	token, err := r.getAccessToken()
 	if err != nil {
@@ -629,19 +769,28 @@ func (r *officialRuntime) send(target MessageTarget, m *Message) (*SentMessage, 
 			}
 		case "reply":
 			// Not supported by the official account customer-service API.
-		case "image":
+		case "image", "voice", "video", "file":
 			if err := flushText(); err != nil {
 				return nil, err
 			}
 			data, filename, err := resolveSegmentMedia(seg)
 			if err != nil {
-				return nil, fmt.Errorf("weixin_official_account: image: %w", err)
+				return nil, fmt.Errorf("weixin_official_account: %s: %w", seg.Type, err)
 			}
-			mediaID, err := r.uploadMedia("image", filename, data)
+			uploadType := seg.Type
+			if uploadType == "video" {
+				uploadType = "video"
+			}
+			mediaID, err := r.uploadMedia(uploadType, filename, data)
 			if err != nil {
 				return nil, err
 			}
-			id, err := r.sendImage(userID, mediaID)
+			var id string
+			if seg.Type == "image" {
+				id, err = r.sendImage(userID, mediaID)
+			} else {
+				id, err = r.sendMediaMessage(userID, seg.Type, mediaID, seg.Data["title"], seg.Data["description"])
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -853,7 +1002,127 @@ func (a *pluginAdapter) API(payload []byte) (any, error) {
 			"online":   rt.isOnline(),
 			"app_id":   rt.cfg.AppID.String(),
 		}, nil
+	case "download_media", "get_media":
+		params := map[string]any{}
+		if len(req.Params) > 0 {
+			_ = json.Unmarshal(req.Params, &params)
+		}
+		mediaID := strings.TrimSpace(anyToString(params["media_id"]))
+		data, mime, err := rt.downloadMedia(mediaID)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"ok":          true,
+			"media_id":    mediaID,
+			"size":        len(data),
+			"mime":        mime,
+			"data_base64": base64.StdEncoding.EncodeToString(data),
+		}, nil
+	case "send_template":
+		return rt.sendTemplateMessage(req.Params)
+	case "menu_create", "create_menu":
+		return rt.menuAPI(http.MethodPost, "menu/create", req.Params)
+	case "menu_get", "get_menu":
+		return rt.menuAPI(http.MethodGet, "menu/get", nil)
+	case "menu_delete", "delete_menu":
+		return rt.menuAPI(http.MethodGet, "menu/delete", nil)
 	default:
 		return nil, fmt.Errorf("weixin_official_account: unsupported api action %q", req.Action)
 	}
+}
+
+func anyToString(v any) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case json.Number:
+		return x.String()
+	case float64:
+		return strconv.FormatInt(int64(x), 10)
+	default:
+		return ""
+	}
+}
+
+func (r *officialRuntime) sendTemplateMessage(raw json.RawMessage) (any, error) {
+	params := map[string]any{}
+	if len(raw) > 0 && strings.TrimSpace(string(raw)) != "null" {
+		if err := json.Unmarshal(raw, &params); err != nil {
+			return nil, fmt.Errorf("weixin_official_account: bad template params: %w", err)
+		}
+	}
+	touser := strings.TrimSpace(anyToString(params["touser"]))
+	templateID := strings.TrimSpace(anyToString(params["template_id"]))
+	if touser == "" || templateID == "" {
+		return nil, errors.New("weixin_official_account: touser and template_id are required")
+	}
+	payload := map[string]any{
+		"touser":      touser,
+		"template_id": templateID,
+	}
+	if v := strings.TrimSpace(anyToString(params["url"])); v != "" {
+		payload["url"] = v
+	}
+	if v := strings.TrimSpace(anyToString(params["client_msg_id"])); v != "" {
+		payload["client_msg_id"] = v
+	}
+	if data, ok := params["data"].(map[string]any); ok && len(data) > 0 {
+		payload["data"] = data
+	}
+	if mp, ok := params["miniprogram"].(map[string]any); ok && len(mp) > 0 {
+		payload["miniprogram"] = mp
+	}
+	token, err := r.getAccessToken()
+	if err != nil {
+		return nil, err
+	}
+	q := url.Values{}
+	q.Set("access_token", token)
+	endpoint := r.apiBase() + "message/template/send?" + q.Encode()
+	var resp officialAPIResp
+	if err := r.doJSON(http.MethodPost, endpoint, payload, &resp); err != nil {
+		return nil, err
+	}
+	if resp.Errcode != 0 {
+		return nil, fmt.Errorf("weixin_official_account api error: errcode=%d errmsg=%s", resp.Errcode, resp.Errmsg)
+	}
+	return map[string]any{"ok": true, "msgid": resp.MsgID}, nil
+}
+
+func (r *officialRuntime) menuAPI(method, endpoint string, raw json.RawMessage) (any, error) {
+	token, err := r.getAccessToken()
+	if err != nil {
+		return nil, err
+	}
+	q := url.Values{}
+	q.Set("access_token", token)
+	urlStr := r.apiBase() + endpoint + "?" + q.Encode()
+	var body any
+	if method == http.MethodPost {
+		params := map[string]any{}
+		if len(raw) > 0 && strings.TrimSpace(string(raw)) != "null" {
+			if err := json.Unmarshal(raw, &params); err != nil {
+				return nil, fmt.Errorf("weixin_official_account: bad menu params: %w", err)
+			}
+		}
+		if b, ok := params["button"]; ok {
+			body = map[string]any{"button": b}
+		} else if len(params) > 0 {
+			body = params
+		}
+		if body == nil {
+			return nil, errors.New("weixin_official_account: menu button is required")
+		}
+	}
+	var resp map[string]any
+	if err := r.doJSON(method, urlStr, body, &resp); err != nil {
+		return nil, err
+	}
+	if ec, ok := resp["errcode"]; ok {
+		if f, ok := ec.(float64); ok && f != 0 {
+			return nil, fmt.Errorf("weixin_official_account api error: errcode=%d errmsg=%s", int(f), anyToString(resp["errmsg"]))
+		}
+	}
+	return resp, nil
 }

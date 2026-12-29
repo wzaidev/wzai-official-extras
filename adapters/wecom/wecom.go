@@ -60,6 +60,10 @@ type wecomRuntime struct {
 
 	dedupMu sync.Mutex
 	seen    map[string]time.Time
+
+	kfMu      sync.Mutex
+	kfCursors map[string]string
+	kfTokens  map[string]string
 }
 
 func newWecomRuntime(cfg InstanceConfig, adapter *pluginAdapter) (*wecomRuntime, error) {
@@ -68,11 +72,13 @@ func newWecomRuntime(cfg InstanceConfig, adapter *pluginAdapter) (*wecomRuntime,
 		return nil, fmt.Errorf("wecom: %s: encoding_aes_key: %w", cfg.Name, err)
 	}
 	return &wecomRuntime{
-		cfg:     cfg,
-		adapter: adapter,
-		key:     key,
-		agentID: cfg.AgentID.String(),
-		seen:    map[string]time.Time{},
+		cfg:       cfg,
+		adapter:   adapter,
+		key:       key,
+		agentID:   cfg.AgentID.String(),
+		seen:      map[string]time.Time{},
+		kfCursors: map[string]string{},
+		kfTokens:  map[string]string{},
 	}, nil
 }
 
@@ -247,6 +253,12 @@ func (r *wecomRuntime) handleCallback(w http.ResponseWriter, req *http.Request) 
 		_, _ = io.WriteString(w, "success")
 		return
 	}
+	if isKFEventMessage(r.cfg, msg) {
+		r.handleKFSync(req.Context(), msg)
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, "success")
+		return
+	}
 	if r.isDuplicate(msg) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = io.WriteString(w, "success")
@@ -254,10 +266,62 @@ func (r *wecomRuntime) handleCallback(w http.ResponseWriter, req *http.Request) 
 	}
 	ev := convertWecomMessage(r.cfg, msg, time.Now())
 	if ev != nil {
+		if r.cfg.DownloadInboundMedia {
+			r.attachInboundMedia(ev)
+		}
 		r.adapter.emitEvent(*ev)
+		if replyText := strings.TrimSpace(r.cfg.PassiveReplyText.String()); replyText != "" && msg.FromUserName != "" {
+			if r.writePassiveReply(w, msg.FromUserName, replyText) {
+				return
+			}
+		}
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	_, _ = io.WriteString(w, "success")
+}
+
+// writePassiveReply writes a synchronous passive XML reply (plain or encrypted)
+// and reports whether the response was written.
+func (r *wecomRuntime) writePassiveReply(w http.ResponseWriter, toUser, text string) bool {
+	now := time.Now().Unix()
+	fromUser := msgFromUserForReply(r.cfg, toUser)
+	reply := passiveReply{
+		ToUser:     toUser,
+		FromUser:   fromUser,
+		CreateTime: now,
+		MsgType:    "text",
+		Content:    text,
+	}
+	plain, err := buildWecomPassiveReplyXML(reply)
+	if err != nil {
+		r.logf("warn", "build passive reply failed: %v", err)
+		return false
+	}
+	if r.cfg.passiveReplyEncrypt() {
+		ts := strconv.FormatInt(now, 10)
+		nonce := randomNonce(8)
+		envelope, err := encryptWecomPassiveReply(plain, r.cfg.Token.String(), r.cfg.CorpID.String(), ts, nonce, r.key)
+		if err != nil {
+			r.logf("warn", "encrypt passive reply failed: %v", err)
+			return false
+		}
+		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+		_, _ = io.WriteString(w, envelope)
+		return true
+	}
+	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+	_, _ = w.Write(plain)
+	return true
+}
+
+func msgFromUserForReply(cfg InstanceConfig, toUser string) string {
+	if cfg.KFName != "" {
+		return cfg.KFName.String()
+	}
+	if cfg.BotUserID != "" {
+		return cfg.BotUserID.String()
+	}
+	return cfg.CorpID.String()
 }
 
 func (r *wecomRuntime) isDuplicate(msg wecomMessageXML) bool {
@@ -265,6 +329,14 @@ func (r *wecomRuntime) isDuplicate(msg wecomMessageXML) bool {
 	if key == "" {
 		h := sha1.Sum([]byte(msg.FromUserName + "|" + msg.CreateTime + "|" + msg.MsgType + "|" + msg.Content))
 		key = hex.EncodeToString(h[:])
+	}
+	return r.isDuplicateKey(key)
+}
+
+func (r *wecomRuntime) isDuplicateKey(key string) bool {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return false
 	}
 	now := time.Now()
 	r.dedupMu.Lock()
@@ -304,7 +376,7 @@ func convertWecomMessage(cfg InstanceConfig, msg wecomMessageXML, now time.Time)
 	}
 	msgType := strings.ToLower(strings.TrimSpace(msg.MsgType))
 	if msgType == "event" {
-		return nil
+		return convertWecomEvent(cfg, msg, now)
 	}
 	segments := []Segment{}
 	var text string
@@ -325,11 +397,41 @@ func convertWecomMessage(cfg InstanceConfig, msg wecomMessageXML, now time.Time)
 			segments = append(segments, Segment{Type: "text", Data: map[string]string{"text": text}})
 		} else {
 			text = "[语音]"
-			segments = append(segments, Segment{Type: "text", Data: map[string]string{"text": text, "media_id": msg.MediaID}})
+		}
+		if msg.MediaID != "" {
+			segments = append(segments, Segment{
+				Type:   "voice",
+				Data:   map[string]string{"media_id": msg.MediaID, "format": msg.Format},
+				Attach: &Attachment{ID: msg.MediaID},
+			})
+		} else if len(segments) == 0 {
+			segments = append(segments, Segment{Type: "text", Data: map[string]string{"text": text}})
 		}
 	case "video":
 		text = "[视频]"
-		segments = append(segments, Segment{Type: "text", Data: map[string]string{"text": text, "media_id": msg.MediaID}})
+		if msg.MediaID != "" {
+			segments = append(segments, Segment{
+				Type:   "video",
+				Data:   map[string]string{"media_id": msg.MediaID, "thumb_media_id": msg.ThumbMediaID},
+				Attach: &Attachment{ID: msg.MediaID},
+			})
+		} else {
+			segments = append(segments, Segment{Type: "text", Data: map[string]string{"text": text}})
+		}
+	case "file":
+		text = "[文件]"
+		if msg.FileName != "" {
+			text += " " + msg.FileName
+		}
+		if msg.MediaID != "" {
+			segments = append(segments, Segment{
+				Type:   "file",
+				Data:   map[string]string{"media_id": msg.MediaID, "name": msg.FileName},
+				Attach: &Attachment{ID: msg.MediaID, Name: msg.FileName},
+			})
+		} else {
+			segments = append(segments, Segment{Type: "text", Data: map[string]string{"text": text}})
+		}
 	case "location":
 		text = "[位置]"
 		if msg.Label != "" {
@@ -538,37 +640,74 @@ func splitTextChunks(text string, maxBytes int) []string {
 	return out
 }
 
-func (r *wecomRuntime) sendText(userID string, agentID int64, text string) (string, error) {
+// sendAPIMessage sends one payload through message/send (self-built app),
+// appchat/send (group chat) or kf/send_msg (WeChat customer service).
+func (r *wecomRuntime) sendAPIMessage(userID, groupID string, agentID int64, msgType string, body map[string]any) (string, error) {
 	token, err := r.getAccessToken()
 	if err != nil {
 		return "", err
 	}
 	q := url.Values{}
 	q.Set("access_token", token)
-	endpoint := r.apiBase() + "message/send?" + q.Encode()
-	lastID := ""
-	for _, chunk := range splitTextChunks(text, textChunkBytes) {
-		payload := map[string]any{
+	var endpoint string
+	var payload map[string]any
+	switch {
+	case strings.TrimSpace(groupID) != "":
+		endpoint = r.apiBase() + "appchat/send?" + q.Encode()
+		payload = map[string]any{
+			"chatid":  strings.TrimSpace(groupID),
+			"msgtype": msgType,
+			msgType:   body,
+		}
+	case strings.TrimSpace(r.cfg.KFName.String()) != "":
+		endpoint = r.apiBase() + "kf/send_msg?" + q.Encode()
+		payload = map[string]any{
+			"touser":    userID,
+			"open_kfid": r.cfg.KFName.String(),
+			"msgtype":   msgType,
+			msgType:     body,
+		}
+	default:
+		endpoint = r.apiBase() + "message/send?" + q.Encode()
+		payload = map[string]any{
 			"touser":  userID,
-			"msgtype": "text",
+			"msgtype": msgType,
 			"agentid": agentID,
-			"text":    map[string]string{"content": chunk},
+			msgType:   body,
 			"safe":    0,
 		}
-		var resp wecomAPIResp
-		if err := r.doJSON(http.MethodPost, endpoint, payload, &resp, nil); err != nil {
+	}
+	var resp wecomAPIResp
+	if err := r.doJSON(http.MethodPost, endpoint, payload, &resp, nil); err != nil {
+		return "", err
+	}
+	if resp.Errcode != 0 {
+		return "", fmt.Errorf("wecom api error: errcode=%d errmsg=%s", resp.Errcode, resp.Errmsg)
+	}
+	if resp.MsgID != "" {
+		return resp.MsgID, nil
+	}
+	return fmt.Sprintf("wecom-%d", time.Now().UnixNano()), nil
+}
+
+func (r *wecomRuntime) sendTextTo(userID, groupID string, agentID int64, text string) (string, error) {
+	lastID := ""
+	chunkSize := textChunkBytes
+	if strings.TrimSpace(groupID) != "" || strings.TrimSpace(r.cfg.KFName.String()) != "" {
+		chunkSize = 2048
+	}
+	for _, chunk := range splitTextChunks(text, chunkSize) {
+		id, err := r.sendAPIMessage(userID, groupID, agentID, "text", map[string]any{"content": chunk})
+		if err != nil {
 			return "", err
 		}
-		if resp.Errcode != 0 {
-			return "", fmt.Errorf("wecom api error: errcode=%d errmsg=%s", resp.Errcode, resp.Errmsg)
-		}
-		if resp.MsgID != "" {
-			lastID = resp.MsgID
-		} else {
-			lastID = fmt.Sprintf("wecom-%d", time.Now().UnixNano())
-		}
+		lastID = id
 	}
 	return lastID, nil
+}
+
+func (r *wecomRuntime) sendText(userID string, agentID int64, text string) (string, error) {
+	return r.sendTextTo(userID, "", agentID, text)
 }
 
 func (r *wecomRuntime) uploadMedia(mediaType, filename string, data []byte) (string, error) {
@@ -623,31 +762,27 @@ func (r *wecomRuntime) uploadMedia(mediaType, filename string, data []byte) (str
 }
 
 func (r *wecomRuntime) sendImage(userID string, agentID int64, mediaID string) (string, error) {
-	token, err := r.getAccessToken()
+	return r.sendAPIMessage(userID, "", agentID, "image", map[string]any{"media_id": mediaID})
+}
+
+func (r *wecomRuntime) sendMediaTo(userID, groupID string, agentID int64, seg Segment, data []byte, filename string) (string, error) {
+	uploadType := seg.Type
+	mediaID, err := r.uploadMedia(uploadType, filename, data)
 	if err != nil {
 		return "", err
 	}
-	q := url.Values{}
-	q.Set("access_token", token)
-	endpoint := r.apiBase() + "message/send?" + q.Encode()
-	payload := map[string]any{
-		"touser":  userID,
-		"msgtype": "image",
-		"agentid": agentID,
-		"image":   map[string]string{"media_id": mediaID},
-		"safe":    0,
+	body := map[string]any{"media_id": mediaID}
+	if seg.Type == "video" {
+		title := firstNonEmptyStr(seg.Data["title"], filename)
+		desc := seg.Data["description"]
+		if title != "" {
+			body["title"] = title
+		}
+		if desc != "" {
+			body["description"] = desc
+		}
 	}
-	var resp wecomAPIResp
-	if err := r.doJSON(http.MethodPost, endpoint, payload, &resp, nil); err != nil {
-		return "", err
-	}
-	if resp.Errcode != 0 {
-		return "", fmt.Errorf("wecom api error: errcode=%d errmsg=%s", resp.Errcode, resp.Errmsg)
-	}
-	if resp.MsgID != "" {
-		return resp.MsgID, nil
-	}
-	return fmt.Sprintf("wecom-%d", time.Now().UnixNano()), nil
+	return r.sendAPIMessage(userID, groupID, agentID, seg.Type, body)
 }
 
 func resolveSegmentMedia(seg Segment) ([]byte, string, error) {
@@ -720,23 +855,41 @@ func (r *wecomRuntime) send(target MessageTarget, m *Message) (*SentMessage, err
 		return nil, fmt.Errorf("wecom: instance %s is not running", r.cfg.Name)
 	}
 	targetType := strings.ToLower(strings.TrimSpace(target.Type))
-	if targetType == "group" {
-		return nil, errors.New("wecom: self-built app messages do not support group targets")
+	if targetType == "" {
+		if strings.TrimSpace(target.GroupID) != "" {
+			targetType = "group"
+		} else {
+			targetType = "private"
+		}
 	}
-	if targetType != "" && targetType != "private" {
+	if targetType != "group" && targetType != "private" {
 		return nil, fmt.Errorf("wecom: unsupported target type %q", target.Type)
 	}
+	isKF := strings.TrimSpace(r.cfg.KFName.String()) != ""
+	groupID := ""
 	userID := strings.TrimSpace(target.UserID)
-	if userID == "" {
+	if targetType == "group" {
+		if isKF {
+			return nil, errors.New("wecom: KF mode does not support group targets")
+		}
+		groupID = strings.TrimSpace(target.GroupID)
+		if groupID == "" {
+			return nil, errors.New("wecom: target.group_id is required")
+		}
+	} else if userID == "" {
 		return nil, errors.New("wecom: target.user_id is required")
 	}
-	agentIDRaw := strings.TrimSpace(r.currentAgentID())
-	if agentIDRaw == "" {
-		return nil, errors.New("wecom: agent_id is not configured and has not been learned from a callback yet")
-	}
-	agentID, err := strconv.ParseInt(agentIDRaw, 10, 64)
-	if err != nil || agentID <= 0 {
-		return nil, errors.New("wecom: agent_id is not a positive integer")
+	var agentID int64
+	if groupID == "" && !isKF {
+		agentIDRaw := strings.TrimSpace(r.currentAgentID())
+		if agentIDRaw == "" {
+			return nil, errors.New("wecom: agent_id is not configured and has not been learned from a callback yet")
+		}
+		parsed, err := strconv.ParseInt(agentIDRaw, 10, 64)
+		if err != nil || parsed <= 0 {
+			return nil, errors.New("wecom: agent_id is not a positive integer")
+		}
+		agentID = parsed
 	}
 	lastID := ""
 	var textBuf strings.Builder
@@ -744,7 +897,7 @@ func (r *wecomRuntime) send(target MessageTarget, m *Message) (*SentMessage, err
 		if textBuf.Len() == 0 {
 			return nil
 		}
-		id, err := r.sendText(userID, agentID, textBuf.String())
+		id, err := r.sendTextTo(userID, groupID, agentID, textBuf.String())
 		if err != nil {
 			return err
 		}
@@ -763,19 +916,21 @@ func (r *wecomRuntime) send(target MessageTarget, m *Message) (*SentMessage, err
 			}
 		case "reply":
 			// Reply segments are not supported by the WeCom app text API.
-		case "image":
+		case "image", "voice", "video", "file":
 			if err := flushText(); err != nil {
 				return nil, err
 			}
 			data, filename, err := resolveSegmentMedia(seg)
 			if err != nil {
-				return nil, fmt.Errorf("wecom: image: %w", err)
+				return nil, fmt.Errorf("wecom: %s: %w", seg.Type, err)
 			}
-			mediaID, err := r.uploadMedia("image", filename, data)
-			if err != nil {
-				return nil, err
+			if seg.Type == "voice" && (filename == "" || filename == "media.bin") {
+				filename = "voice.amr"
 			}
-			id, err := r.sendImage(userID, agentID, mediaID)
+			if seg.Type == "file" && (filename == "" || filename == "media.bin") {
+				filename = firstNonEmptyStr(seg.Data["name"], "file.bin")
+			}
+			id, err := r.sendMediaTo(userID, groupID, agentID, seg, data, filename)
 			if err != nil {
 				return nil, err
 			}
@@ -977,6 +1132,7 @@ func (a *pluginAdapter) API(payload []byte) (any, error) {
 			"port":         rt.cfg.port(),
 			"webhook_path": rt.cfg.webhookPath(),
 			"agent_id":     rt.currentAgentID(),
+			"kf_name":      rt.cfg.KFName.String(),
 		}, nil
 	case "get_login_info":
 		return map[string]any{
@@ -986,6 +1142,24 @@ func (a *pluginAdapter) API(payload []byte) (any, error) {
 			"bot_id":   rt.cfg.Name.String(),
 			"online":   rt.isOnline(),
 			"agent_id": rt.currentAgentID(),
+			"kf_name":  rt.cfg.KFName.String(),
+		}, nil
+	case "download_media", "get_media":
+		params := map[string]any{}
+		if len(req.Params) > 0 {
+			_ = json.Unmarshal(req.Params, &params)
+		}
+		mediaID := mapToStr(params, "media_id", "id")
+		data, mime, err := rt.downloadMedia(mediaID)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"ok":          true,
+			"media_id":    mediaID,
+			"size":        len(data),
+			"mime":        mime,
+			"data_base64": base64Of(data),
 		}, nil
 	default:
 		return nil, fmt.Errorf("wecom: unsupported api action %q", req.Action)

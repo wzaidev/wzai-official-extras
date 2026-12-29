@@ -86,6 +86,114 @@ func (l satoriLogin) nickname() string {
 	return l.userID()
 }
 
+// convertSatoriEvent converts message-created and interaction/button events.
+func convertSatoriEvent(ev satoriEventData, defaultLogin satoriLogin, now int64) *EventPayload {
+	switch strings.ToLower(strings.TrimSpace(ev.Type)) {
+	case "", "message-created":
+		return convertSatoriMessageEvent(ev, defaultLogin, now)
+	case "interaction/button", "interaction.button":
+		return convertSatoriButtonEvent(ev, defaultLogin, now)
+	default:
+		return nil
+	}
+}
+
+func convertSatoriButtonEvent(ev satoriEventData, defaultLogin satoriLogin, now int64) *EventPayload {
+	login := defaultLogin
+	if ev.Login != nil && (ev.Login.userID() != "" || ev.Login.Platform != "") {
+		login = *ev.Login
+	}
+	botID := login.userID()
+	user := ev.Operator
+	if user == nil {
+		user = ev.User
+	}
+	userID := ""
+	nickname := ""
+	if user != nil {
+		userID = user.ID
+		nickname = user.Nick
+		if nickname == "" {
+			nickname = user.Name
+		}
+		if nickname == "" {
+			nickname = userID
+		}
+	}
+	button := ev.Button
+	if button == nil {
+		button = map[string]any{}
+	}
+	btnID := strings.TrimSpace(toStr(button["id"]))
+	argText := ""
+	if args, ok := button["arguments"]; ok && args != nil {
+		switch x := args.(type) {
+		case string:
+			argText = strings.TrimSpace(x)
+		default:
+			if raw, err := json.Marshal(x); err == nil && string(raw) != "null" {
+				argText = string(raw)
+			}
+		}
+	}
+	text := btnID
+	if argText != "" {
+		if text != "" {
+			text += " " + argText
+		} else {
+			text = argText
+		}
+	}
+	if text == "" {
+		text = "[button]"
+	}
+	raw, _ := json.Marshal(button)
+	msgType := "private"
+	groupID := ""
+	groupName := ""
+	role := "member"
+	if ev.Guild != nil && ev.Guild.ID != "" {
+		msgType = "group"
+		if ev.Channel != nil {
+			groupID = ev.Channel.ID
+		}
+		if groupID == "" {
+			groupID = ev.Guild.ID
+		}
+		groupName = ev.Guild.Name
+		if ev.Member != nil {
+			role = normalizeRole(ev.Member.Role)
+		}
+	}
+	ts := ev.Timestamp
+	if ts <= 0 {
+		ts = now
+	}
+	return &EventPayload{
+		Kind:        "notice",
+		Type:        "notice.interaction.button",
+		Adapter:     adapterName,
+		BotID:       botID,
+		Time:        eventTime(ts, now),
+		MessageType: msgType,
+		SubType:     "interaction/button",
+		UserID:      userID,
+		GroupID:     groupID,
+		GroupName:   groupName,
+		MessageID:   btnID,
+		RawMessage:  string(raw),
+		Text:        text,
+		NoticeType:  "interaction/button",
+		OperatorID:  userID,
+		Sender: SenderInfo{
+			UserID:   userID,
+			Nickname: nickname,
+			Role:     role,
+		},
+		Message: &Message{Segments: []Segment{textSegment(text)}, Raw: string(raw)},
+	}
+}
+
 // convertSatoriMessageEvent converts a Satori "message-created" event to an
 // emit event. It returns nil for self messages and other event types.
 func convertSatoriMessageEvent(ev satoriEventData, defaultLogin satoriLogin, now int64) *EventPayload {
@@ -267,20 +375,65 @@ func parseSatoriContent(content string) []Segment {
 					out = append(out, Segment{Type: "image", Data: map[string]string{"url": src, "file": src}})
 				}
 			case "file":
-				out = append(out, textSegment("[file]"))
+				d := map[string]string{}
+				if src := attr("src", "url", "file"); src != "" {
+					d["url"] = src
+					d["file"] = src
+				}
+				if name := attr("name", "title"); name != "" {
+					d["name"] = name
+				}
+				if size := attr("size"); size != "" {
+					d["size"] = size
+				}
+				if mime := attr("mime", "type"); mime != "" {
+					d["mime"] = mime
+				}
+				if len(d) == 0 {
+					d["placeholder"] = "true"
+				}
+				out = append(out, Segment{Type: "file", Data: d})
 				skipDepth = 1
 			case "audio", "record":
-				out = append(out, textSegment("[audio]"))
+				d := map[string]string{}
+				if src := attr("src", "url", "file"); src != "" {
+					d["url"] = src
+					d["file"] = src
+				}
+				if name := attr("name", "title"); name != "" {
+					d["name"] = name
+				}
+				if len(d) == 0 {
+					d["placeholder"] = "true"
+				}
+				out = append(out, Segment{Type: "audio", Data: d})
 				skipDepth = 1
 			case "video":
-				out = append(out, textSegment("[video]"))
+				d := map[string]string{}
+				if src := attr("src", "url", "file"); src != "" {
+					d["url"] = src
+					d["file"] = src
+				}
+				if name := attr("name", "title"); name != "" {
+					d["name"] = name
+				}
+				if len(d) == 0 {
+					d["placeholder"] = "true"
+				}
+				out = append(out, Segment{Type: "video", Data: d})
 				skipDepth = 1
 			case "face":
-				if nameAttr := attr("name"); nameAttr != "" {
-					out = append(out, textSegment("[face:"+nameAttr+"]"))
-				} else {
-					out = append(out, textSegment("[face]"))
+				d := map[string]string{}
+				if id := attr("id"); id != "" {
+					d["id"] = id
 				}
+				if nameAttr := attr("name"); nameAttr != "" {
+					d["name"] = nameAttr
+				}
+				if len(d) == 0 {
+					d["placeholder"] = "true"
+				}
+				out = append(out, Segment{Type: "face", Data: d})
 			case "br":
 				out = appendTextSegment(out, "\n")
 			case "p":
@@ -349,6 +502,20 @@ func flattenTextSegments(segments []Segment) string {
 			}
 		case "image":
 			b.WriteString("[image]")
+		case "file":
+			b.WriteString("[file]")
+		case "audio", "record":
+			b.WriteString("[audio]")
+		case "video":
+			b.WriteString("[video]")
+		case "face":
+			if name := s.Data["name"]; name != "" {
+				b.WriteString("[face:" + name + "]")
+			} else if id := s.Data["id"]; id != "" {
+				b.WriteString("[face:" + id + "]")
+			} else {
+				b.WriteString("[face]")
+			}
 		}
 	}
 	return b.String()

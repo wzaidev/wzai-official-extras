@@ -1,12 +1,17 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -316,3 +321,214 @@ func TestEmitQueueBounded(t *testing.T) {
 }
 
 var _ = bytes.NewReader
+
+func TestWebchatHistoryPersistenceBounded(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "nested", "history.json")
+	cfg := InstanceConfig{Name: "webchat", Host: "127.0.0.1", Port: 18080, HistoryPath: path, MaxHistory: 3}
+	normalizeInstance(&cfg, 0)
+	c := newWebchatClient(cfg)
+	for i := 0; i < 5; i++ {
+		_, _, err := c.acceptIncoming(webchatIncoming{ConversationID: "c1", UserID: "u1", Text: "msg " + itoa(i+1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("history file not written: %v", err)
+	}
+	var saved []map[string]any
+	if err := json.Unmarshal(raw, &saved); err != nil || len(saved) != 3 {
+		t.Fatalf("bad persisted history: len=%d err=%v", len(saved), err)
+	}
+	if saved[0]["text"] != "msg 3" || saved[2]["text"] != "msg 5" {
+		t.Fatalf("history not bounded in order: %v", saved)
+	}
+	c2 := newWebchatClient(cfg)
+	if len(c2.history) != 3 || c2.history[2]["text"] != "msg 5" {
+		t.Fatalf("history not reloaded: %+v", c2.history)
+	}
+}
+
+func TestWebchatUploadDownloadAndAttachmentSegments(t *testing.T) {
+	dir := t.TempDir()
+	cfg := InstanceConfig{Name: "webchat", Host: "127.0.0.1", Port: 18080, Token: "tok", MediaDir: dir, MaxUploadBytes: 32}
+	normalizeInstance(&cfg, 0)
+	c := newWebchatClient(cfg)
+	var got []EventPayload
+	c.onEvent = func(ev EventPayload) { got = append(got, ev) }
+	srv := httptest.NewServer(c.handler())
+	defer srv.Close()
+
+	// Multipart upload.
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	part, _ := mw.CreateFormFile("file", "hello.txt")
+	_, _ = part.Write([]byte("hello attachment"))
+	_ = mw.Close()
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/upload", &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("Authorization", "Bearer tok")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("upload status=%d body=%s", resp.StatusCode, raw)
+	}
+	up := decodeMap(t, string(raw))
+	att, _ := up["attachment"].(map[string]any)
+	if att == nil || att["id"] == "" || att["mime"] == "" || att["url"] == "" {
+		t.Fatalf("bad upload response: %v", up)
+	}
+	urlPath, _ := att["url"].(string)
+	if _, err := os.Stat(filepath.Join(dir, att["id"].(string))); err != nil {
+		t.Fatalf("media not persisted: %v", err)
+	}
+
+	// Unauthorized download rejected; authorized download returns bytes.
+	if resp, _ := http.Get(srv.URL + urlPath); resp.StatusCode != 401 {
+		t.Fatalf("expected 401, got %d", resp.StatusCode)
+	}
+	dreq, _ := http.NewRequest(http.MethodGet, srv.URL+urlPath+"?download=1", nil)
+	dreq.Header.Set("Authorization", "Bearer tok")
+	dresp, err := http.DefaultClient.Do(dreq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := io.ReadAll(dresp.Body)
+	_ = dresp.Body.Close()
+	if dresp.StatusCode != 200 || string(data) != "hello attachment" || !strings.Contains(dresp.Header.Get("Content-Disposition"), "attachment") {
+		t.Fatalf("bad download: status=%d data=%q cd=%q", dresp.StatusCode, data, dresp.Header.Get("Content-Disposition"))
+	}
+
+	// Too large upload rejected.
+	var buf2 bytes.Buffer
+	mw2 := multipart.NewWriter(&buf2)
+	p2, _ := mw2.CreateFormFile("file", "big.bin")
+	_, _ = p2.Write(bytes.Repeat([]byte("x"), 40))
+	_ = mw2.Close()
+	req2, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/upload", &buf2)
+	req2.Header.Set("Content-Type", mw2.FormDataContentType())
+	req2.Header.Set("Authorization", "Bearer tok")
+	resp2, _ := http.DefaultClient.Do(req2)
+	_ = resp2.Body.Close()
+	if resp2.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 for oversized upload, got %d", resp2.StatusCode)
+	}
+
+	// Incoming top-level attachment metadata is stored and exposed as URL segment.
+	body := `{"conversation_id":"c1","user_id":"u1","text":"see file","attachments":[{"data":"aGVsbG8=","name":"a.txt","mime":"text/plain"}]}`
+	sreq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/send", strings.NewReader(body))
+	sreq.Header.Set("Authorization", "Bearer tok")
+	sresp, err := http.DefaultClient.Do(sreq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = sresp.Body.Close()
+	if sresp.StatusCode != 200 || len(got) != 1 {
+		t.Fatalf("send with attachment: status=%d events=%d", sresp.StatusCode, len(got))
+	}
+	segs := got[0].Message.Segments
+	if len(segs) != 2 || segs[0].Type != "text" || segs[1].Type != "file" || segs[1].Attach == nil {
+		t.Fatalf("bad attachment segments: %+v", segs)
+	}
+	if segs[1].Attach.URL == "" || segs[1].Attach.Name != "a.txt" || len(segs[1].Attach.Data) != 0 {
+		t.Fatalf("bad attachment metadata: %+v", segs[1].Attach)
+	}
+	// Outbound attachment bytes become downloadable metadata too.
+	a := newPluginAdapter()
+	a.clients = []*webchatClient{c}
+	a.instances = []InstanceConfig{cfg}
+	a.started = true
+	out := `{"target":{"type":"private","user_id":"u1"},"message":{"segments":[{"type":"text","data":{"text":"reply"}},{"type":"file","attachment":{"data":"b3V0","name":"out.bin","mime":"application/octet-stream"}}]}}`
+	if _, err := a.Send([]byte(out)); err != nil {
+		t.Fatal(err)
+	}
+	last := c.history[len(c.history)-1]
+	msgs := last["message"].(map[string]any)["segments"].([]Segment)
+	oatt := msgs[1].Attach
+	if oatt == nil || oatt.URL == "" || oatt.Name != "out.bin" || len(oatt.Data) != 0 {
+		t.Fatalf("bad outbound attachment: %+v", oatt)
+	}
+}
+
+func TestWebchatDeleteSSEAndStreaming(t *testing.T) {
+	cfg := InstanceConfig{Name: "webchat", Host: "127.0.0.1", Port: 18080, HistoryPath: filepath.Join(t.TempDir(), "h.json")}
+	normalizeInstance(&cfg, 0)
+	c := newWebchatClient(cfg)
+	a := newPluginAdapter()
+	a.clients = []*webchatClient{c}
+	a.instances = []InstanceConfig{cfg}
+	a.started = true
+	srv := httptest.NewServer(c.handler())
+	defer srv.Close()
+
+	_, _, err := c.acceptIncoming(webchatIncoming{ConversationID: "c1", UserID: "u1", Text: "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent, err := a.Send([]byte(`{"target":{"type":"private","user_id":"u1"},"message":"bot reply"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.history) != 2 {
+		t.Fatalf("history len=%d", len(c.history))
+	}
+	// delete_msg without message_id stays an error; with id removes history.
+	if _, err := a.API([]byte(`{"action":"delete_msg"}`)); err == nil {
+		t.Fatal("expected missing message_id error")
+	}
+	res, err := a.API([]byte(`{"action":"delete_msg","params":{"message_id":"` + sent.MessageID + `"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.(map[string]any)["deleted"] != true || len(c.history) != 1 {
+		t.Fatalf("delete failed: res=%v history=%d", res, len(c.history))
+	}
+
+	// SSE receives initial event and streaming chunks.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/events", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if !strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("bad content type: %s", resp.Header.Get("Content-Type"))
+	}
+	reader := bufio.NewReader(resp.Body)
+	readUntil := func(substr string) string {
+		var acc strings.Builder
+		for {
+			line, err := reader.ReadString('\n')
+			if err != nil {
+				t.Fatalf("sse read failed before %q: %v (got %q)", substr, err, acc.String())
+			}
+			acc.WriteString(line)
+			if strings.Contains(acc.String(), substr) {
+				return acc.String()
+			}
+		}
+	}
+	readUntil("event: connected")
+	if _, err := a.API([]byte(`{"action":"stream_chunk","params":{"conversation_id":"c1","stream_id":"s1","delta":"hel"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	chunk := readUntil("hel")
+	if !strings.Contains(chunk, "event: stream_chunk") || !strings.Contains(chunk, `"stream_id":"s1"`) {
+		t.Fatalf("bad SSE chunk: %q", chunk)
+	}
+	if _, err := a.API([]byte(`{"action":"stream_chunk","params":{"conversation_id":"c1","stream_id":"s1","delta":"lo","done":true}}`)); err != nil {
+		t.Fatal(err)
+	}
+	doneChunk := readUntil(`"done":true`)
+	if !strings.Contains(doneChunk, "event: stream_chunk") {
+		t.Fatalf("bad SSE done chunk: %q", doneChunk)
+	}
+}

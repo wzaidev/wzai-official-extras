@@ -308,3 +308,189 @@ func TestEmitQueueBounded(t *testing.T) {
 		t.Fatal("drain mismatch")
 	}
 }
+
+func TestConvertSatoriButtonAndMediaElements(t *testing.T) {
+	content := `<file src="https://e/f.txt" name="a.txt" size="12"/><audio src="https://e/a.mp3"/><video src="https://e/v.mp4"/><face id="1" name="smile"/>`
+	ev := satoriEventData{
+		Type:      "interaction/button",
+		Timestamp: 1700000000,
+		Button:    map[string]any{"id": "btn-1", "arguments": map[string]any{"ok": true}},
+		User:      &satoriUser{ID: "u-1", Name: "alice"},
+		Channel:   &satoriChannel{ID: "chan-1"},
+		Guild:     &satoriGuild{ID: "g-1", Name: "G"},
+		Member:    &satoriMember{Role: "admin"},
+		Login:     &satoriLogin{Platform: "qq", User: satoriUser{ID: "bot-1"}},
+	}
+	btn := convertSatoriEvent(ev, satoriLogin{}, 1800000000)
+	if btn == nil {
+		t.Fatal("nil button event")
+	}
+	if btn.Kind != "notice" || btn.NoticeType != "interaction/button" || btn.Type != "notice.interaction.button" {
+		t.Fatalf("bad button kind: %+v", btn)
+	}
+	if btn.BotID != "bot-1" || btn.UserID != "u-1" || btn.GroupID != "chan-1" || btn.MessageID != "btn-1" || btn.Sender.Role != "admin" {
+		t.Fatalf("bad button fields: %+v", btn)
+	}
+	if !strings.Contains(btn.Text, "btn-1") || !strings.Contains(btn.Text, `"ok":true`) {
+		t.Fatalf("bad button text: %q", btn.Text)
+	}
+
+	msgEv := satoriEventData{
+		Type:    "message-created",
+		Message: &satoriMessage{ID: "m-1", Content: content},
+		User:    &satoriUser{ID: "u-1", Name: "alice"},
+		Login:   &satoriLogin{Platform: "qq", User: satoriUser{ID: "bot-1"}},
+	}
+	p := convertSatoriEvent(msgEv, satoriLogin{}, 1800000000)
+	if p == nil {
+		t.Fatal("nil media event")
+	}
+	segs := p.Message.Segments
+	if len(segs) != 4 || segs[0].Type != "file" || segs[1].Type != "audio" || segs[2].Type != "video" || segs[3].Type != "face" {
+		t.Fatalf("bad media segments: %+v", segs)
+	}
+	if segs[0].Data["name"] != "a.txt" || segs[0].Data["size"] != "12" || segs[1].Data["url"] != "https://e/a.mp3" || segs[3].Data["name"] != "smile" {
+		t.Fatalf("bad media metadata: %+v", segs)
+	}
+	if p.Text != "[file][audio][video][face:smile]" {
+		t.Fatalf("bad media text: %q", p.Text)
+	}
+}
+
+func TestSatoriUploadResourcesAndPrivateChannelLookup(t *testing.T) {
+	var uploadCalls, createCalls, channelCalls int
+	var lastBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/upload":
+			uploadCalls++
+			if err := r.ParseMultipartForm(1 << 20); err != nil {
+				t.Errorf("multipart: %v", err)
+				w.WriteHeader(400)
+				return
+			}
+			f, h, err := r.FormFile("file")
+			if err != nil {
+				t.Errorf("form: %v", err)
+				w.WriteHeader(400)
+				return
+			}
+			raw, _ := io.ReadAll(f)
+			if h.Filename != "a.png" || string(raw) != "img-bytes" {
+				t.Errorf("bad upload %s %q", h.Filename, raw)
+			}
+			_, _ = w.Write([]byte(`{"code":0,"data":{"id":"res-1","url":"https://cdn.example/r.png"}}`))
+		case "/message.create":
+			createCalls++
+			raw, _ := io.ReadAll(r.Body)
+			lastBody = nil
+			_ = json.Unmarshal(raw, &lastBody)
+			_, _ = w.Write([]byte(`{"code":0,"data":{"id":"sm-2"}}`))
+		case "/user.channel.create":
+			channelCalls++
+			_, _ = w.Write([]byte(`{"code":0,"data":{"id":"priv-chan-9"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	cfg := InstanceConfig{Name: "s1", Endpoint: "ws://127.0.0.1:1/x", APIBaseURL: srv.URL, Token: "tok", MaxUploadBytes: 1 << 20}
+	normalizeInstance(&cfg, 0)
+	a := newPluginAdapter()
+	c := newSatoriClient(cfg)
+	c.logins = []satoriLogin{{Platform: "qq", User: satoriUser{ID: "bot-1", Name: "Bot"}}}
+	c.online = true
+	a.clients = []*satoriClient{c}
+	a.instances = []InstanceConfig{cfg}
+	a.started = true
+
+	payload := `{"bot_id":"bot-1","target":{"type":"group","group_id":"chan-1"},"message":{"segments":[{"type":"image","attachment":{"data":"aW1nLWJ5dGVz","name":"a.png","mime":"image/png"}}]}}`
+	if _, err := a.Send([]byte(payload)); err != nil {
+		t.Fatalf("upload send: %v", err)
+	}
+	if uploadCalls != 1 || createCalls != 1 {
+		t.Fatalf("calls upload=%d create=%d", uploadCalls, createCalls)
+	}
+	if lastBody["content"] != `<img src="https://cdn.example/r.png"/>` {
+		t.Fatalf("bad content: %v", lastBody["content"])
+	}
+	res, _ := lastBody["resources"].([]any)
+	if len(res) != 1 || res[0].(map[string]any)["id"] != "res-1" {
+		t.Fatalf("bad resources: %v", lastBody["resources"])
+	}
+
+	// Private send without cached channel queries user.channel.create once.
+	if _, err := a.Send([]byte(`{"bot_id":"bot-1","target":{"type":"private","user_id":"u-9"},"message":"hi"}`)); err != nil {
+		t.Fatalf("private send: %v", err)
+	}
+	if channelCalls != 1 || lastBody["channel_id"] != "priv-chan-9" {
+		t.Fatalf("private lookup failed: calls=%d body=%v", channelCalls, lastBody)
+	}
+	if _, err := a.Send([]byte(`{"bot_id":"bot-1","target":{"type":"private","user_id":"u-9"},"message":"hi2"}`)); err != nil {
+		t.Fatalf("private cached send: %v", err)
+	}
+	if channelCalls != 1 || lastBody["channel_id"] != "priv-chan-9" {
+		t.Fatalf("private channel not cached: calls=%d body=%v", channelCalls, lastBody)
+	}
+}
+
+func TestSatoriGuildCacheAndMemberLookup(t *testing.T) {
+	var guildCalls, memberCalls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		switch r.URL.Path {
+		case "/guild.get":
+			guildCalls++
+			_, _ = w.Write([]byte(`{"code":0,"data":{"id":"g-1","name":"Guild One"}}`))
+		case "/guild.member.list":
+			memberCalls++
+			_, _ = w.Write([]byte(`{"code":0,"data":{"items":[{"user":{"id":"u-1","name":"alice"},"nick":"Alice","roles":["admin"]}]}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	cfg := InstanceConfig{Name: "s1", Endpoint: "ws://127.0.0.1:1/x", APIBaseURL: srv.URL, CacheTTL: 60}
+	normalizeInstance(&cfg, 0)
+	a := newPluginAdapter()
+	c := newSatoriClient(cfg)
+	c.logins = []satoriLogin{{Platform: "qq", User: satoriUser{ID: "bot-1"}}}
+	a.clients = []*satoriClient{c}
+	a.instances = []InstanceConfig{cfg}
+	a.started = true
+
+	g1, err := a.API([]byte(`{"action":"get_guild","params":{"guild_id":"g-1"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g1.(map[string]any)["cached"] != false {
+		t.Fatalf("first guild call should miss cache: %v", g1)
+	}
+	g2, err := a.API([]byte(`{"action":"get_guild","params":{"guild_id":"g-1"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g2.(map[string]any)["cached"] != true || guildCalls != 1 {
+		t.Fatalf("guild cache miss: calls=%d %v", guildCalls, g2)
+	}
+	m, err := a.API([]byte(`{"action":"get_guild_member","params":{"guild_id":"g-1","user_id":"u-1"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mm := m.(map[string]any)
+	if mm["cached"] != false || memberCalls != 1 {
+		t.Fatalf("member lookup: %v calls=%d", mm, memberCalls)
+	}
+	member := mm["member"].(map[string]any)
+	if member["nick"] != "Alice" {
+		t.Fatalf("bad member: %v", member)
+	}
+	if _, err := a.API([]byte(`{"action":"get_guild_member","params":{"guild_id":"g-1","user_id":"u-1"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if memberCalls != 1 {
+		t.Fatalf("member cache not used: %d", memberCalls)
+	}
+}

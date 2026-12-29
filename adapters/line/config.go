@@ -21,6 +21,11 @@ type InstanceConfig struct {
 	Port               int    `json:"port"`
 	Path               string `json:"path"`
 	APIBaseURL         string `json:"api_base_url"`
+	DataAPIBaseURL     string `json:"data_api_base_url"`
+	DownloadMedia      bool   `json:"download_media"`
+	MediaDir           string `json:"media_dir"`
+	MaxMediaBytes      int64  `json:"max_media_bytes"`
+	ProfileCacheTTL    int    `json:"profile_cache_ttl"`
 }
 
 type AdapterField struct {
@@ -43,11 +48,14 @@ type AdapterSchema struct {
 func adapterSchema() AdapterSchema {
 	return AdapterSchema{
 		InstanceDefault: map[string]any{
-			"name":         "line",
-			"host":         "127.0.0.1",
-			"port":         8080,
-			"path":         "/line/webhook",
-			"api_base_url": "https://api.line.me",
+			"name":              "line",
+			"host":              "127.0.0.1",
+			"port":              8080,
+			"path":              "/line/webhook",
+			"api_base_url":      "https://api.line.me",
+			"data_api_base_url": "https://api-data.line.me",
+			"max_media_bytes":   10485760,
+			"profile_cache_ttl": 300,
 		},
 		InstanceFields: []AdapterField{
 			{Key: "name", Label: "Instance name", Type: "text", Placeholder: "line",
@@ -60,6 +68,15 @@ func adapterSchema() AdapterSchema {
 			{Key: "port", Label: "Webhook listen port", Type: "number", Default: 8080},
 			{Key: "path", Label: "Webhook path", Type: "text", Default: "/line/webhook"},
 			{Key: "api_base_url", Label: "LINE API base URL", Type: "text", Default: "https://api.line.me"},
+			{Key: "data_api_base_url", Label: "LINE data API base URL", Type: "text", Default: "https://api-data.line.me",
+				Description: "Used for GET /v2/bot/message/{id}/content media downloads."},
+			{Key: "download_media", Label: "Auto-download inbound media", Type: "switch", Default: false,
+				Description: "Download image/video/audio/file content when a webhook event arrives."},
+			{Key: "media_dir", Label: "Media storage directory", Type: "text",
+				Description: "Optional local directory for downloaded media (empty disables disk persistence)."},
+			{Key: "max_media_bytes", Label: "Max media bytes", Type: "number", Default: 10485760,
+				Description: "Maximum downloaded media size in bytes (1..67108864)."},
+			{Key: "profile_cache_ttl", Label: "Profile cache TTL (s)", Type: "number", Default: 300},
 		},
 	}
 }
@@ -124,6 +141,17 @@ func normalizeInstance(c *InstanceConfig, index int) {
 		c.APIBaseURL = "https://api.line.me"
 	}
 	c.APIBaseURL = strings.TrimRight(strings.TrimSpace(c.APIBaseURL), "/")
+	if strings.TrimSpace(c.DataAPIBaseURL) == "" {
+		c.DataAPIBaseURL = "https://api-data.line.me"
+	}
+	c.DataAPIBaseURL = strings.TrimRight(strings.TrimSpace(c.DataAPIBaseURL), "/")
+	c.MediaDir = strings.TrimSpace(c.MediaDir)
+	if c.MaxMediaBytes <= 0 {
+		c.MaxMediaBytes = 10 << 20
+	}
+	if c.ProfileCacheTTL <= 0 {
+		c.ProfileCacheTTL = 300
+	}
 }
 
 func validateInstance(c InstanceConfig, index int) error {
@@ -143,6 +171,13 @@ func validateInstance(c InstanceConfig, index int) error {
 	u, err := url.Parse(c.APIBaseURL)
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return fmt.Errorf("%s.api_base_url must be a valid http(s) URL", prefix)
+	}
+	du, err := url.Parse(c.DataAPIBaseURL)
+	if err != nil || du.Host == "" || (du.Scheme != "http" && du.Scheme != "https") {
+		return fmt.Errorf("%s.data_api_base_url must be a valid http(s) URL", prefix)
+	}
+	if c.MaxMediaBytes < 1 || c.MaxMediaBytes > 64<<20 {
+		return fmt.Errorf("%s.max_media_bytes must be between 1 and 67108864", prefix)
 	}
 	return nil
 }

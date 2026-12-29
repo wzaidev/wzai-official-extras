@@ -182,4 +182,7 @@ type officialMessageXML struct {
 	Latitude     string   `xml:"Latitude"`
 	Longitude    string   `xml:"Longitude"`
 	Scale        string   `xml:"Scale"`
+	Ticket       string   `xml:"Ticket"`
+	Precision    string   `xml:"Precision"`
+	MenuID       string   `xml:"MenuId"`
 }

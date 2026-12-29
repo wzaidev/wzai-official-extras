@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -28,9 +29,36 @@ type lineMessage struct {
 	ID              string               `json:"id"`
 	Type            string               `json:"type"`
 	Text            string               `json:"text"`
+	Title           string               `json:"title"`
+	Content         string               `json:"content"`
+	AltText         string               `json:"altText"`
+	PackageID       string               `json:"packageId"`
+	StickerID       string               `json:"stickerId"`
+	Duration        int                  `json:"duration"`
+	FileSize        int64                `json:"fileSize"`
+	Address         string               `json:"address"`
+	Latitude        float64              `json:"latitude"`
+	Longitude       float64              `json:"longitude"`
 	Mention         *lineMention         `json:"mention"`
 	ContentProvider *lineContentProvider `json:"contentProvider"`
 	FileName        string               `json:"fileName"`
+	QuickReply      *lineQuickReply      `json:"quickReply"`
+}
+
+type lineQuickReplyItem struct {
+	Type   string `json:"type"`
+	Action *struct {
+		Type        string `json:"type"`
+		Label       string `json:"label"`
+		Data        string `json:"data"`
+		Text        string `json:"text"`
+		DisplayText string `json:"displayText"`
+		URI         string `json:"uri"`
+	} `json:"action"`
+}
+
+type lineQuickReply struct {
+	Items []lineQuickReplyItem `json:"items"`
 }
 
 type lineSource struct {
@@ -43,17 +71,23 @@ type lineSource struct {
 	PictureURL string `json:"pictureUrl"`
 }
 
+type linePostback struct {
+	Data   string         `json:"data"`
+	Params map[string]any `json:"params"`
+}
+
 type lineEvent struct {
-	Type           string       `json:"type"`
-	Mode           string       `json:"mode"`
-	Timestamp      int64        `json:"timestamp"`
-	ReplyToken     string       `json:"replyToken"`
-	WebhookEventID string       `json:"webhookEventId"`
-	Source         lineSource   `json:"source"`
-	Message        *lineMessage `json:"message"`
-	Postback       *struct {
-		Data string `json:"data"`
-	} `json:"postback"`
+	Type           string        `json:"type"`
+	Mode           string        `json:"mode"`
+	Timestamp      int64         `json:"timestamp"`
+	ReplyToken     string        `json:"replyToken"`
+	WebhookEventID string        `json:"webhookEventId"`
+	Source         lineSource    `json:"source"`
+	Message        *lineMessage  `json:"message"`
+	Postback       *linePostback `json:"postback"`
+	Follow         *struct {
+		IsUnblocked bool `json:"isUnblocked"`
+	} `json:"follow"`
 }
 
 type lineWebhookPayload struct {
@@ -69,24 +103,11 @@ func parseLineWebhook(body []byte) (*lineWebhookPayload, error) {
 	return &payload, nil
 }
 
-// convertLineEvent converts a LINE message event to an emit event. Postback,
-// standby, follow/unfollow and other non-message events return nil.
-func convertLineEvent(ev lineEvent, botID string, now int64) *EventPayload {
-	if ev.Type != "message" {
-		return nil
-	}
-	if strings.EqualFold(ev.Mode, "standby") {
-		return nil
-	}
-	if ev.Message == nil {
-		return nil
-	}
-	src := ev.Source
+// lineSourceRouting resolves a LINE source into wzai message routing fields.
+func lineSourceRouting(src lineSource) (msgType, groupID, groupName, userID string) {
+	msgType = "private"
 	srcType := strings.ToLower(strings.TrimSpace(src.Type))
-	msgType := "private"
-	groupID := ""
-	groupName := ""
-	userID := strings.TrimSpace(src.UserID)
+	userID = strings.TrimSpace(src.UserID)
 	switch srcType {
 	case "group", "room":
 		msgType = "group"
@@ -111,8 +132,47 @@ func convertLineEvent(ev lineEvent, botID string, now int64) *EventPayload {
 			}
 		}
 	}
+	return msgType, groupID, groupName, userID
+}
+
+func lineEventTimestamp(ev lineEvent, now int64) int64 {
+	ts := ev.Timestamp
+	if ts > 1_000_000_000_000 {
+		ts /= 1000
+	}
+	if ts <= 0 {
+		ts = now
+	}
+	return normalizeUnixSeconds(ts)
+}
+
+// convertLineEvent converts LINE message and postback events to an emit event.
+// standby, follow/unfollow and other unsupported events return nil.
+func convertLineEvent(ev lineEvent, botID string, now int64) *EventPayload {
+	if strings.EqualFold(ev.Mode, "standby") {
+		return nil
+	}
+	switch strings.ToLower(strings.TrimSpace(ev.Type)) {
+	case "postback":
+		return convertLinePostbackEvent(ev, botID, now)
+	case "message":
+	default:
+		return nil
+	}
+	if ev.Message == nil {
+		return nil
+	}
+	msgType, groupID, groupName, userID := lineSourceRouting(ev.Source)
 
 	segments := parseLineMessageSegments(ev.Message)
+	if ev.Message.QuickReply != nil && len(ev.Message.QuickReply.Items) > 0 {
+		if raw, err := json.Marshal(ev.Message.QuickReply); err == nil {
+			segments = append(segments, Segment{Type: "quick_reply", Data: map[string]string{
+				"items": string(raw),
+				"count": strconv.Itoa(len(ev.Message.QuickReply.Items)),
+			}})
+		}
+	}
 	if len(segments) == 0 {
 		segments = []Segment{textSegment("")}
 	}
@@ -125,13 +185,7 @@ func convertLineEvent(ev lineEvent, botID string, now int64) *EventPayload {
 	if msgID == "" {
 		msgID = strings.TrimSpace(ev.WebhookEventID)
 	}
-	ts := ev.Timestamp
-	if ts > 1_000_000_000_000 {
-		ts /= 1000
-	}
-	if ts <= 0 {
-		ts = now
-	}
+	ts := lineEventTimestamp(ev, now)
 	var at []string
 	for _, s := range segments {
 		if s.Type == "at" {
@@ -145,7 +199,7 @@ func convertLineEvent(ev lineEvent, botID string, now int64) *EventPayload {
 		Type:        "message." + msgType,
 		Adapter:     adapterName,
 		BotID:       botID,
-		Time:        normalizeUnixSeconds(ts),
+		Time:        ts,
 		MessageType: msgType,
 		UserID:      userID,
 		GroupID:     groupID,
@@ -160,6 +214,52 @@ func convertLineEvent(ev lineEvent, botID string, now int64) *EventPayload {
 		},
 		Message: &Message{Segments: segments, Raw: rawMessage},
 		At:      at,
+	}
+}
+
+func convertLinePostbackEvent(ev lineEvent, botID string, now int64) *EventPayload {
+	if ev.Postback == nil {
+		return nil
+	}
+	msgType, groupID, groupName, userID := lineSourceRouting(ev.Source)
+	data := strings.TrimSpace(ev.Postback.Data)
+	raw := data
+	if b, err := json.Marshal(ev.Postback); err == nil {
+		raw = string(b)
+	}
+	text := data
+	if text == "" {
+		text = "[postback]"
+	}
+	msgID := strings.TrimSpace(ev.WebhookEventID)
+	if msgID == "" {
+		msgID = data
+	}
+	return &EventPayload{
+		Kind:        "notice",
+		Type:        "notice.postback",
+		Adapter:     adapterName,
+		BotID:       botID,
+		Time:        lineEventTimestamp(ev, now),
+		MessageType: msgType,
+		SubType:     "postback",
+		UserID:      userID,
+		GroupID:     groupID,
+		GroupName:   groupName,
+		MessageID:   msgID,
+		RawMessage:  raw,
+		Text:        text,
+		NoticeType:  "postback",
+		OperatorID:  userID,
+		Sender: SenderInfo{
+			UserID:   userID,
+			Nickname: userID,
+			Role:     "member",
+		},
+		Message: &Message{
+			Segments: []Segment{textSegment(text)},
+			Raw:      raw,
+		},
 	}
 }
 
@@ -183,6 +283,21 @@ func parseLineMessageSegments(m *lineMessage) []Segment {
 			}
 		}
 		return []Segment{textSegment("[image]")}
+	case "template", "buttons", "confirm", "flex":
+		text := strings.TrimSpace(m.Text)
+		if text == "" {
+			text = strings.TrimSpace(m.Title)
+		}
+		if text == "" {
+			text = strings.TrimSpace(m.AltText)
+		}
+		if text == "" {
+			text = strings.TrimSpace(m.Content)
+		}
+		if text == "" {
+			text = "[" + msgType + "]"
+		}
+		return []Segment{textSegment(text)}
 	case "video":
 		return []Segment{textSegment("[video]")}
 	case "audio":

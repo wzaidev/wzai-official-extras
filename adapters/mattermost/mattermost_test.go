@@ -70,13 +70,19 @@ func newMMFakeServer(t *testing.T) (*httptest.Server, *mmFake) {
 		fake.mu.Lock()
 		fake.requests = append(fake.requests, mmReq{Method: r.Method, Path: r.URL.Path, Auth: r.Header.Get("Authorization"), Body: string(body)})
 		fake.mu.Unlock()
+		if r.Method == http.MethodGet && r.URL.Path == "/files/a.pdf" {
+			_, _ = w.Write([]byte("PDFDATA"))
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/users/me":
 			_, _ = w.Write([]byte(`{"id":"u-bot","username":"mybot","nickname":"My Bot"}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/channels/ch1/members/u1":
 			_, _ = w.Write([]byte(`{"channel_id":"ch1","user_id":"u1","roles":"channel_user channel_admin"}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/files/f1/info":
-			_, _ = w.Write([]byte(`{"id":"f1","name":"a.png","mime_type":"image/png"}`))
+			_, _ = w.Write([]byte(`{"id":"f1","name":"a.png","mime_type":"image/png","size":10}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/files/f2/info":
+			_, _ = w.Write([]byte(`{"id":"f2","name":"report.pdf","mime_type":"application/pdf","size":2048}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v4/channels/direct":
 			_, _ = w.Write([]byte(`{"id":"dm-1"}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v4/files":
@@ -280,6 +286,98 @@ func TestMattermostSend(t *testing.T) {
 	fake.mu.Unlock()
 	if !upload || !filePost {
 		t.Fatalf("image upload flow incomplete: upload=%v post=%v", upload, filePost)
+	}
+}
+
+func TestMattermostFilesNoticesAndReactions(t *testing.T) {
+	srv, fake := newMMFakeServer(t)
+	cfg := InstanceConfig{Name: "mm", MattermostURL: srv.URL, MattermostBotToken: "tok"}
+	m := newPlatformConn(cfg, newPluginAdapter()).(*mattermostConn)
+	m.botID = "u-bot"
+	m.botUsername = "mybot"
+
+	// non-image attachment metadata
+	post := map[string]any{
+		"id": "p-doc", "channel_id": "ch1", "user_id": "u1", "message": "doc",
+		"create_at": float64(1700000000000), "file_ids": []any{"f2"},
+	}
+	ev := m.convertMessage(context.Background(), post, map[string]any{"channel_type": "O", "sender_name": "@alice"})
+	if ev == nil {
+		t.Fatal("nil event")
+	}
+	last := ev.Message.Segments[len(ev.Message.Segments)-1]
+	if last.Type != "file" || last.Attach == nil || last.Attach.Name != "report.pdf" || last.Attach.Mime != "application/pdf" || last.Attach.Size != 2048 || last.Data["url"] != srv.URL+"/api/v4/files/f2" {
+		t.Fatalf("bad file segment: %+v", last)
+	}
+
+	// post_edited -> notice message_update
+	m.a = newPluginAdapter()
+	edited := map[string]any{
+		"post": map[string]any{
+			"id": "p-doc", "channel_id": "ch1", "user_id": "u1", "message": "edited text", "create_at": float64(1700000000000),
+		},
+		"channel_type": "O", "sender_name": "@alice",
+	}
+	m.handlePostEdited(context.Background(), edited)
+	// post_deleted -> notice message_delete
+	m.handlePostDeleted(map[string]any{
+		"post":         map[string]any{"id": "p-doc", "channel_id": "ch1"},
+		"channel_type": "O",
+	})
+	// reaction_added / reaction_removed
+	m.handleReaction("reaction_added", map[string]any{
+		"reaction": map[string]any{"user_id": "u1", "post_id": "p-doc", "emoji_name": "smile"},
+	})
+	m.handleReaction("reaction_removed", map[string]any{
+		"reaction":   `{"user_id":"u1","post_id":"p-doc","emoji_name":"smile"}`,
+		"channel_id": "ch1",
+	})
+	calls := m.a.Poll()
+	if len(calls) != 4 {
+		t.Fatalf("expected 4 notices, got %d", len(calls))
+	}
+	var notices []map[string]any
+	for _, c := range calls {
+		var p map[string]any
+		_ = json.Unmarshal(c.Payload, &p)
+		ev := asMap(p["event"])
+		notices = append(notices, ev)
+	}
+	if toStr(notices[0]["kind"]) != "notice" || toStr(notices[0]["notice_type"]) != "message_update" || toStr(notices[0]["text"]) != "edited text" || toStr(notices[0]["message_id"]) != "p-doc" {
+		t.Fatalf("bad edit notice: %v", notices[0])
+	}
+	if toStr(notices[1]["notice_type"]) != "message_delete" || toStr(notices[1]["message_id"]) != "p-doc" {
+		t.Fatalf("bad delete notice: %v", notices[1])
+	}
+	if toStr(notices[2]["notice_type"]) != "reaction_added" || toStr(notices[2]["comment"]) != "smile" || toStr(notices[2]["message_id"]) != "p-doc" {
+		t.Fatalf("bad reaction notice: %v", notices[2])
+	}
+	if toStr(notices[3]["notice_type"]) != "reaction_removed" || toStr(notices[3]["comment"]) != "smile" || toStr(notices[3]["group_id"]) != "ch1" {
+		t.Fatalf("bad reaction_removed notice: %v", notices[3])
+	}
+
+	// non-image upload by bytes and URL
+	fileMsg, _ := parseOutgoingMessage(json.RawMessage(`{"segments":[
+		{"type":"text","data":{"text":"files"}},
+		{"type":"file","data":{},"attachment":{"data":"UERGREFUQQ==","name":"report.pdf","mime":"application/pdf"}},
+		{"type":"file","data":{"url":"` + srv.URL + `/files/a.pdf","name":"a.pdf"}}
+	]}`))
+	if sent, err := m.send(context.Background(), MessageTarget{Type: "group", GroupID: "ch1"}, fileMsg); err != nil || sent.MessageID != "post-1" {
+		t.Fatalf("file send failed: %v %+v", err, sent)
+	}
+	fake.mu.Lock()
+	var uploads, postReq int
+	for _, r := range fake.requests {
+		if r.Path == "/api/v4/files" && r.Method == http.MethodPost {
+			uploads++
+		}
+		if r.Path == "/api/v4/posts" && strings.Contains(r.Body, `"file_ids":["f9","f9"]`) {
+			postReq++
+		}
+	}
+	fake.mu.Unlock()
+	if uploads != 2 || postReq != 1 {
+		t.Fatalf("file upload flow incomplete: uploads=%d posts=%d", uploads, postReq)
 	}
 }
 

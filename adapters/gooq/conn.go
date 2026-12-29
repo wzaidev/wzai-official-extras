@@ -94,12 +94,15 @@ type gooqConn struct {
 	stopOnce   sync.Once
 	stopReason string
 
-	mu      sync.Mutex
-	cli     pcClient
-	online  bool
-	botID   string
-	qrURL   string
-	targets map[string]MessageTarget
+	mu                sync.Mutex
+	cli               pcClient
+	online            bool
+	botID             string
+	qrURL             string
+	targets           map[string]MessageTarget
+	lastError         string
+	reconnectAttempts int
+	lastConnectedAt   time.Time
 }
 
 func newGooqConn(cfg InstanceConfig, adapter *pluginAdapter) *gooqConn {
@@ -160,9 +163,34 @@ func (c *gooqConn) markOffline(reason string) {
 
 // run keeps retrying login (when reconnect is enabled) until Stop cancels the
 // instance context. Login errors are logged and never crash the host.
+func (c *gooqConn) lastConnected() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.lastConnectedAt
+}
+
+func (c *gooqConn) noteRunError(err error) {
+	c.mu.Lock()
+	if err != nil {
+		c.lastError = err.Error()
+	}
+	c.reconnectAttempts++
+	c.mu.Unlock()
+}
+
 func (c *gooqConn) run() {
 	defer close(c.done)
+	base := time.Duration(c.cfg.reconnectInterval()) * time.Second
+	if base <= 0 {
+		base = 3 * time.Second
+	}
+	maxWait := time.Duration(c.cfg.reconnectMaxInterval()) * time.Second
+	if maxWait < base {
+		maxWait = base
+	}
+	backoff := base
 	for {
+		prevConnected := c.lastConnected()
 		err := c.runOnce()
 		if c.ctx.Err() != nil {
 			if err != nil {
@@ -177,10 +205,11 @@ func (c *gooqConn) run() {
 		if !c.cfg.reconnectEnabled() {
 			return
 		}
-		wait := time.Duration(c.cfg.reconnectInterval()) * time.Second
-		if wait <= 0 {
-			wait = 3 * time.Second
+		if c.lastConnected().After(prevConnected) {
+			backoff = base
 		}
+		wait := backoff
+		c.noteRunError(err)
 		c.logf("info", "reconnect scheduled after %s", wait.String())
 		timer := time.NewTimer(wait)
 		select {
@@ -189,6 +218,7 @@ func (c *gooqConn) run() {
 			return
 		case <-timer.C:
 		}
+		backoff = reconnectBackoff(backoff, base, maxWait)
 	}
 }
 
@@ -317,10 +347,26 @@ func (c *gooqConn) runOnce() error {
 			c.dispatchConverted(convertGroupNameChangeEvent(e))
 		case event.GroupMessageReactionEvent:
 			c.dispatchConverted(convertGroupReactionEvent(e))
+		case event.GroupMuteEvent:
+			c.dispatchConverted(convertGroupMuteEvent(e))
+		case event.GroupWholeMuteEvent:
+			c.dispatchConverted(convertGroupWholeMuteEvent(e))
 		case event.FriendRequestEvent:
 			c.dispatchConverted(convertFriendRequestEvent(e))
 		case event.GroupJoinRequestEvent:
 			c.dispatchConverted(convertGroupJoinRequestEvent(e))
+		case event.GroupInvitedJoinRequestEvent:
+			c.dispatchConverted(convertGroupInvitedJoinRequestEvent(e))
+		case event.GroupInvitationEvent:
+			c.dispatchConverted(convertGroupInvitationEvent(e))
+		case event.FriendFileUploadEvent:
+			c.dispatchConverted(convertFriendFileUploadEvent(e))
+		case event.FriendDeletedEvent:
+			c.dispatchConverted(convertFriendDeletedEvent(e))
+		case event.PinChangedEvent:
+			c.dispatchConverted(convertPinChangedEvent(e))
+		case event.FriendDoNotDisturbChangeEvent:
+			c.dispatchConverted(convertFriendDNDEvent(e))
 		}
 	}
 
@@ -425,6 +471,8 @@ func (c *gooqConn) attachConnection(cli pcClient, fallbackUIN int64) {
 	c.cli = cli
 	c.online = true
 	c.botID = botID
+	c.lastConnectedAt = time.Now()
+	c.lastError = ""
 	c.mu.Unlock()
 	c.adapter.emitBotConnected(botID, uin)
 	c.logf("info", "bot online app=%s", c.cfg.App)
@@ -483,6 +531,9 @@ func (c *gooqConn) handleMessageEvent(e event.MessageReceiveEvent) {
 	target := MessageTarget{Type: ev.MessageType, UserID: ev.UserID, GroupID: ev.GroupID}
 	if ev.MessageType == "private" {
 		target.UserID = ev.UserID
+	}
+	if c.cfg.DownloadInboundMedia {
+		c.attachInboundMedia(context.Background(), c.currentClient(), ev)
 	}
 	c.rememberTarget(ev.MessageID, target)
 	c.adapter.emitEvent(*ev)
@@ -569,6 +620,23 @@ func (c *gooqConn) statusMap(cli pcClient) map[string]any {
 	if qrURL != "" {
 		status["qr_url"] = qrURL
 	}
+	c.mu.Lock()
+	status["reconnect_attempts"] = c.reconnectAttempts
+	if c.lastError != "" {
+		status["last_error"] = c.lastError
+	}
+	if !c.lastConnectedAt.IsZero() {
+		status["last_connected_at"] = c.lastConnectedAt.Unix()
+	}
+	c.mu.Unlock()
+	status["max_media_bytes"] = c.cfg.maxMediaBytes()
+	if p, ok := cli.(maintenanceStatusProvider); ok {
+		ms := p.SessionMaintenanceStatus()
+		status["session_renewal_enabled"] = ms.Enabled
+		status["session_renewal_phase"] = string(ms.Phase)
+		status["session_renewal_successes"] = ms.Successes
+		status["session_renewal_busy"] = ms.Busy
+	}
 	return status
 }
 
@@ -576,7 +644,11 @@ func (c *gooqConn) apiCall(action string, params map[string]any) (any, error) {
 	c.mu.Lock()
 	cli := c.cli
 	c.mu.Unlock()
-	switch strings.TrimSpace(action) {
+	action = strings.TrimSpace(action)
+	if res, err := c.apiGroupsAndMedia(action, params, cli); res != nil || err != nil {
+		return res, err
+	}
+	switch action {
 	case "delete_msg":
 		msgID := toStr(params["message_id"])
 		groupID := toStr(params["group_id"])
@@ -776,6 +848,9 @@ func saveAppInfo(path string, info common.AppInfo) error {
 }
 
 func writePrivateFile(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
 	temporary := path + ".tmp"
 	file, err := os.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {

@@ -300,6 +300,28 @@ func convertOnebotSegment(segType string, data map[string]string) Segment {
 			id = strings.TrimSpace(data["message_id"])
 		}
 		return Segment{Type: "reply", Data: map[string]string{"id": id, "message_id": id}}
+	case "face":
+		d := map[string]string{}
+		if id := strings.TrimSpace(data["id"]); id != "" {
+			d["id"] = id
+		}
+		return Segment{Type: "face", Data: d}
+	case "record", "audio":
+		return onebotMediaSegment("record", data)
+	case "video":
+		return onebotMediaSegment("video", data)
+	case "file":
+		seg := onebotMediaSegment("file", data)
+		if name := strings.TrimSpace(data["name"]); name != "" {
+			seg.Data["name"] = name
+		}
+		return seg
+	case "forward":
+		d := map[string]string{}
+		if id := strings.TrimSpace(nonEmpty(data["id"], data["forward_id"])); id != "" {
+			d["id"] = id
+		}
+		return Segment{Type: "forward", Data: d}
 	default:
 		t := strings.TrimSpace(segType)
 		if t == "" {
@@ -307,6 +329,28 @@ func convertOnebotSegment(segType string, data map[string]string) Segment {
 		}
 		return Segment{Type: "text", Data: map[string]string{"text": "[" + t + "]"}}
 	}
+}
+
+func onebotMediaSegment(segType string, data map[string]string) Segment {
+	d := map[string]string{}
+	file := strings.TrimSpace(data["file"])
+	url := strings.TrimSpace(data["url"])
+	if url == "" && (strings.HasPrefix(file, "http://") || strings.HasPrefix(file, "https://")) {
+		url = file
+	}
+	if file == "" {
+		file = url
+	}
+	if file != "" {
+		d["file"] = file
+	}
+	if url != "" {
+		d["url"] = url
+	}
+	if p := strings.TrimSpace(data["path"]); p != "" {
+		d["path"] = p
+	}
+	return Segment{Type: segType, Data: d}
 }
 
 var cqUnescape = strings.NewReplacer("&#91;", "[", "&#93;", "]", "&#44;", ",", "&amp;", "&")
@@ -371,6 +415,16 @@ func flattenEventSegments(segments []Segment) string {
 			}
 		case "image":
 			b.WriteString("[image]")
+		case "face":
+			b.WriteString("[face]")
+		case "record", "audio":
+			b.WriteString("[record]")
+		case "video":
+			b.WriteString("[video]")
+		case "file":
+			b.WriteString("[file]")
+		case "forward":
+			b.WriteString("[forward]")
 		}
 	}
 	return b.String()

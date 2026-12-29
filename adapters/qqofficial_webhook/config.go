@@ -14,14 +14,38 @@ const (
 
 // InstanceConfig is one QQ official webhook bot instance.
 type InstanceConfig struct {
-	Name      string `json:"name"`
-	AppID     string `json:"app_id"`
-	AppSecret string `json:"app_secret"`
-	Sandbox   bool   `json:"sandbox"`
-	Host      string `json:"host"`
-	Port      int    `json:"port"`
-	Path      string `json:"path"`
-	BotID     string `json:"bot_id"`
+	Name                string `json:"name"`
+	AppID               string `json:"app_id"`
+	AppSecret           string `json:"app_secret"`
+	Sandbox             bool   `json:"sandbox"`
+	Host                string `json:"host"`
+	Port                int    `json:"port"`
+	Path                string `json:"path"`
+	BotID               string `json:"bot_id"`
+	ReplayWindowSeconds int64  `json:"replay_window_seconds"`
+	MediaMaxBytes       int64  `json:"media_max_bytes"`
+	ProfileCacheSeconds int64  `json:"profile_cache_seconds"`
+}
+
+func (c InstanceConfig) replayWindowSeconds() int64 {
+	if c.ReplayWindowSeconds > 0 {
+		return c.ReplayWindowSeconds
+	}
+	return 300
+}
+
+func (c InstanceConfig) mediaMaxBytes() int64 {
+	if c.MediaMaxBytes > 0 {
+		return c.MediaMaxBytes
+	}
+	return 10 << 20
+}
+
+func (c InstanceConfig) profileCacheSeconds() int64 {
+	if c.ProfileCacheSeconds > 0 {
+		return c.ProfileCacheSeconds
+	}
+	return 600
 }
 
 func (c InstanceConfig) botID() string {
@@ -159,6 +183,15 @@ func normalizeInstance(c *InstanceConfig) {
 	if c.Path == "" {
 		c.Path = "/astrbot-qo-webhook/callback"
 	}
+	if c.ReplayWindowSeconds == 0 {
+		c.ReplayWindowSeconds = 300
+	}
+	if c.MediaMaxBytes == 0 {
+		c.MediaMaxBytes = 10 << 20
+	}
+	if c.ProfileCacheSeconds == 0 {
+		c.ProfileCacheSeconds = 600
+	}
 }
 
 func validateInstance(c InstanceConfig, index int, seen, seenBot, seenAddr map[string]int) error {
@@ -181,6 +214,15 @@ func validateInstance(c InstanceConfig, index int, seen, seenBot, seenAddr map[s
 	}
 	if c.Port < 0 || c.Port > 65535 {
 		return fmt.Errorf("%s.port must be between 0 and 65535", prefix)
+	}
+	if c.ReplayWindowSeconds < 0 || c.ReplayWindowSeconds > 3600 {
+		return fmt.Errorf("%s.replay_window_seconds must be between 0 and 3600", prefix)
+	}
+	if c.MediaMaxBytes < 0 || c.MediaMaxBytes > 100<<20 {
+		return fmt.Errorf("%s.media_max_bytes must be between 0 and %d", prefix, 100<<20)
+	}
+	if c.ProfileCacheSeconds < 0 {
+		return fmt.Errorf("%s.profile_cache_seconds must not be negative", prefix)
 	}
 	if !strings.HasPrefix(c.Path, "/") {
 		return fmt.Errorf("%s.path must start with /", prefix)
@@ -261,10 +303,13 @@ type AdapterSchema struct {
 func adapterSchema() AdapterSchema {
 	return AdapterSchema{
 		InstanceDefault: map[string]any{
-			"sandbox": false,
-			"host":    "0.0.0.0",
-			"port":    6196,
-			"path":    "/astrbot-qo-webhook/callback",
+			"sandbox":               false,
+			"host":                  "0.0.0.0",
+			"port":                  6196,
+			"path":                  "/astrbot-qo-webhook/callback",
+			"replay_window_seconds": 300,
+			"media_max_bytes":       10 << 20,
+			"profile_cache_seconds": 600,
 		},
 		InstanceFields: []AdapterField{
 			{Key: "name", Label: "Instance name", Type: "text", Required: true,
@@ -281,6 +326,12 @@ func adapterSchema() AdapterSchema {
 				Description: "Webhook callback listen port (AstrBot: port)."},
 			{Key: "path", Label: "Callback path", Type: "text", Default: "/astrbot-qo-webhook/callback",
 				Description: "HTTP POST callback path."},
+			{Key: "replay_window_seconds", Label: "Signature replay window (s)", Type: "number", Default: 300,
+				Description: "Reject signed callbacks whose timestamp is outside this window and cache signatures/event IDs."},
+			{Key: "media_max_bytes", Label: "Media size limit (bytes)", Type: "number", Default: 10 << 20,
+				Description: "Maximum media/attachment size accepted (default 10 MiB)."},
+			{Key: "profile_cache_seconds", Label: "Profile cache TTL (s)", Type: "number", Default: 600,
+				Description: "Cache lifetime for /v2/users/{id}/info lookups."},
 		},
 	}
 }

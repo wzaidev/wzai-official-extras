@@ -32,6 +32,10 @@ type InstanceConfig struct {
 	Headers              map[string]string `json:"headers,omitempty"`
 	APIBaseURL           string            `json:"api_base_url,omitempty"`
 	SelfID               string            `json:"self_id,omitempty"`
+	Secret               string            `json:"secret,omitempty"`
+	SSEPath              string            `json:"sse_path,omitempty"`
+	MessageFormat        string            `json:"message_format,omitempty"`
+	MemberCacheTTL       int               `json:"member_cache_ttl,omitempty"`
 
 	// AstrBot aiocqhttp legacy field names.
 	WSReverseHost  string `json:"ws_reverse_host"`
@@ -66,6 +70,8 @@ func adapterSchema() AdapterSchema {
 			"path":               "/",
 			"reconnect":          true,
 			"reconnect_interval": 3000,
+			"message_format":     "array",
+			"member_cache_ttl":   300,
 		},
 		InstanceFields: []AdapterField{
 			{Key: "name", Label: "Instance name", Type: "text", Placeholder: "aiocqhttp"},
@@ -79,6 +85,14 @@ func adapterSchema() AdapterSchema {
 				Description: "WS/HTTP path; ws-reverse defaults to /, http defaults to /onebot."},
 			{Key: "token", Label: "Token", Type: "secret",
 				Description: "OneBot access token (Authorization: Bearer <token> / access_token query)."},
+			{Key: "secret", Label: "HTTP X-Signature secret", Type: "secret",
+				Description: "Optional HMAC-SHA1 secret for OneBot HTTP X-Signature validation (empty disables)."},
+			{Key: "sse_path", Label: "HTTP SSE event path", Type: "text", Default: "/events",
+				Description: "Optional GET SSE path on the HTTP event listener that streams received events."},
+			{Key: "message_format", Label: "Outbound message format", Type: "select", Default: "array",
+				Options:     []string{"array", "string"},
+				Description: "array = OneBot segment array; string = CQ-code string."},
+			{Key: "member_cache_ttl", Label: "Group member cache TTL (s)", Type: "number", Default: 300},
 			{Key: "reconnect", Label: "Auto reconnect (ws)", Type: "switch", Default: true},
 			{Key: "reconnect_interval", Label: "Reconnect interval (ms)", Type: "number", Default: 3000},
 			{Key: "max_reconnect_attempts", Label: "Max reconnect attempts", Type: "number", Default: 0,
@@ -190,6 +204,21 @@ func normalizeInstance(c *InstanceConfig, index int) {
 	}
 	c.APIBaseURL = strings.TrimRight(strings.TrimSpace(c.APIBaseURL), "/")
 	c.SelfID = strings.TrimSpace(c.SelfID)
+	c.Secret = strings.TrimSpace(c.Secret)
+	if strings.TrimSpace(c.SSEPath) == "" {
+		c.SSEPath = "/events"
+	}
+	c.SSEPath = strings.TrimSpace(c.SSEPath)
+	if !strings.HasPrefix(c.SSEPath, "/") {
+		c.SSEPath = "/" + c.SSEPath
+	}
+	if strings.TrimSpace(c.MessageFormat) == "" {
+		c.MessageFormat = "array"
+	}
+	c.MessageFormat = strings.ToLower(strings.TrimSpace(c.MessageFormat))
+	if c.MemberCacheTTL <= 0 {
+		c.MemberCacheTTL = 300
+	}
 	if strings.TrimSpace(c.Name) == "" {
 		if index == 0 {
 			c.Name = adapterName
@@ -215,6 +244,9 @@ func validateInstance(c InstanceConfig, index int) error {
 		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 			return fmt.Errorf("%s.api_base_url must be a valid http(s) URL for protocol=http", prefix)
 		}
+	}
+	if c.MessageFormat != "array" && c.MessageFormat != "string" {
+		return fmt.Errorf("%s.message_format must be %q or %q", prefix, "array", "string")
 	}
 	return nil
 }

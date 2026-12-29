@@ -180,6 +180,13 @@ func (m *mattermostConn) run(ctx context.Context) error {
 		<-ctx.Done()
 		_ = conn.Close()
 	}()
+	const pongWait = 90 * time.Second
+	const pingPeriod = 30 * time.Second
+	conn.SetReadLimit(8 << 20)
+	_ = conn.SetReadDeadline(time.Now().Add(pongWait))
+	conn.SetPongHandler(func(string) error {
+		return conn.SetReadDeadline(time.Now().Add(pongWait))
+	})
 	var writeMu sync.Mutex
 	writeJSON := func(v any) error {
 		writeMu.Lock()
@@ -194,6 +201,28 @@ func (m *mattermostConn) run(ctx context.Context) error {
 	}); err != nil {
 		return fmt.Errorf("auth challenge failed: %w", err)
 	}
+	pingStop := make(chan struct{})
+	defer close(pingStop)
+	go func() {
+		ticker := time.NewTicker(pingPeriod)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				writeMu.Lock()
+				err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second))
+				writeMu.Unlock()
+				if err != nil {
+					_ = conn.Close()
+					return
+				}
+			case <-pingStop:
+				return
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
 
 	for {
 		_, data, err := conn.ReadMessage()
@@ -210,6 +239,12 @@ func (m *mattermostConn) run(ctx context.Context) error {
 		switch toStr(payload["event"]) {
 		case "posted":
 			m.handlePosted(ctx, asMap(payload["data"]))
+		case "post_edited":
+			m.handlePostEdited(ctx, asMap(payload["data"]))
+		case "post_deleted":
+			m.handlePostDeleted(asMap(payload["data"]))
+		case "reaction_added", "reaction_removed":
+			m.handleReaction(toStr(payload["event"]), asMap(payload["data"]))
 		case "hello":
 			// server hello event; nothing to do
 		}
@@ -238,19 +273,133 @@ func (m *mattermostConn) isDuplicatePost(postID string) bool {
 	return false
 }
 
-func (m *mattermostConn) handlePosted(ctx context.Context, data map[string]any) {
-	if len(data) == 0 {
-		return
-	}
+func parseMattermostPost(data map[string]any) (map[string]any, bool) {
 	post := map[string]any{}
 	switch raw := data["post"].(type) {
 	case string:
 		if err := json.Unmarshal([]byte(raw), &post); err != nil {
-			return
+			return nil, false
 		}
 	case map[string]any:
 		post = raw
 	default:
+		return nil, false
+	}
+	return post, len(post) > 0
+}
+
+func (m *mattermostConn) handlePostEdited(ctx context.Context, data map[string]any) {
+	if len(data) == 0 {
+		return
+	}
+	post, ok := parseMattermostPost(data)
+	if !ok {
+		return
+	}
+	botID, _ := m.selfState()
+	if userID := toStr(post["user_id"]); userID == botID {
+		return
+	}
+	ev := m.convertMessage(ctx, post, data)
+	if ev == nil {
+		return
+	}
+	ev.Kind = "notice"
+	ev.Type = "notice.message_update"
+	ev.NoticeType = "message_update"
+	ev.Comment = "edited"
+	ev.OperatorID = ev.UserID
+	m.a.emitEvent(ev)
+}
+
+func (m *mattermostConn) handlePostDeleted(data map[string]any) {
+	if len(data) == 0 {
+		return
+	}
+	post, _ := parseMattermostPost(data)
+	if post == nil {
+		post = map[string]any{}
+	}
+	postID := firstNonEmpty(toStr(post["id"]), toStr(data["post_id"]))
+	if postID == "" {
+		return
+	}
+	channelID := firstNonEmpty(toStr(post["channel_id"]), toStr(data["channel_id"]))
+	channelType := toStr(data["channel_type"])
+	if channelType == "" {
+		channelType = "O"
+	}
+	messageType := "group"
+	groupID := channelID
+	if channelType == "D" {
+		messageType = "private"
+		groupID = ""
+	}
+	botID, _ := m.selfState()
+	m.a.emitEvent(&EventPayload{
+		Kind:        "notice",
+		Type:        "notice.message_delete",
+		Adapter:     adapterName,
+		BotID:       botID,
+		Time:        time.Now().Unix(),
+		MessageType: messageType,
+		GroupID:     groupID,
+		MessageID:   postID,
+		NoticeType:  "message_delete",
+		Comment:     "deleted",
+		OperatorID:  firstNonEmpty(toStr(data["user_id"]), toStr(post["user_id"])),
+	})
+}
+
+func (m *mattermostConn) handleReaction(eventName string, data map[string]any) {
+	reaction := map[string]any{}
+	switch raw := data["reaction"].(type) {
+	case string:
+		_ = json.Unmarshal([]byte(raw), &reaction)
+	case map[string]any:
+		reaction = raw
+	}
+	postID := firstNonEmpty(toStr(reaction["post_id"]), toStr(data["post_id"]))
+	emoji := firstNonEmpty(toStr(reaction["emoji_name"]), toStr(reaction["emoji"]), toStr(data["emoji_name"]))
+	userID := firstNonEmpty(toStr(reaction["user_id"]), toStr(data["user_id"]))
+	if postID == "" || emoji == "" {
+		return
+	}
+	botID, _ := m.selfState()
+	if userID != "" && userID == botID {
+		return
+	}
+	channelID := firstNonEmpty(toStr(data["channel_id"]), toStr(reaction["channel_id"]))
+	messageType := "private"
+	groupID := ""
+	if channelID != "" {
+		messageType = "group"
+		groupID = channelID
+	}
+	m.a.emitEvent(&EventPayload{
+		Kind:        "notice",
+		Type:        "notice." + eventName,
+		Adapter:     adapterName,
+		BotID:       botID,
+		Time:        time.Now().Unix(),
+		MessageType: messageType,
+		GroupID:     groupID,
+		MessageID:   postID,
+		UserID:      userID,
+		Text:        emoji,
+		Sender:      SenderInfo{UserID: userID, Nickname: userID, Card: userID},
+		NoticeType:  eventName,
+		OperatorID:  userID,
+		Comment:     emoji,
+	})
+}
+
+func (m *mattermostConn) handlePosted(ctx context.Context, data map[string]any) {
+	if len(data) == 0 {
+		return
+	}
+	post, ok := parseMattermostPost(data)
+	if !ok {
 		return
 	}
 	botID, _ := m.selfState()
@@ -445,15 +594,27 @@ func (m *mattermostConn) fileSegment(ctx context.Context, fileID string) ([]Segm
 		ID       string `json:"id"`
 		Name     string `json:"name"`
 		MimeType string `json:"mime_type"`
+		Size     int64  `json:"size"`
 	}
-	if json.Unmarshal(raw, &info) != nil || !strings.HasPrefix(strings.ToLower(info.MimeType), "image/") {
+	if json.Unmarshal(raw, &info) != nil {
 		return nil, false
 	}
+	if info.ID == "" {
+		info.ID = fileID
+	}
+	segType := "file"
+	if strings.HasPrefix(strings.ToLower(info.MimeType), "image/") {
+		segType = "image"
+	}
 	url := m.apiBase() + "files/" + fileID
+	data := map[string]string{"id": fileID, "url": url, "name": info.Name, "mime": info.MimeType}
+	if info.Size > 0 {
+		data["size"] = strconv.FormatInt(info.Size, 10)
+	}
 	return []Segment{{
-		Type:   "image",
-		Data:   map[string]string{"id": fileID, "url": url, "name": info.Name},
-		Attach: &Attachment{ID: fileID, URL: url, Name: info.Name, Mime: info.MimeType},
+		Type:   segType,
+		Data:   data,
+		Attach: &Attachment{ID: fileID, URL: url, Name: info.Name, Mime: info.MimeType, Size: info.Size},
 	}}, true
 }
 
@@ -507,7 +668,7 @@ func (m *mattermostConn) send(ctx context.Context, target MessageTarget, msg *Me
 			if rootID == "" {
 				rootID = firstNonEmpty(seg.Data["id"], seg.Data["message_id"], seg.Data["seq"])
 			}
-		case "image":
+		case "image", "file", "document", "video", "audio", "record":
 			up, err := m.loadImage(ctx, seg)
 			if err != nil {
 				return nil, err
@@ -580,6 +741,11 @@ func (m *mattermostConn) directChannel(ctx context.Context, userID string) (stri
 }
 
 func (m *mattermostConn) loadImage(ctx context.Context, seg Segment) (mattermostUpload, error) {
+	isImage := seg.Type == "image" || seg.Type == "sticker"
+	defaultName := "file"
+	if isImage {
+		defaultName = "image.png"
+	}
 	name := firstNonEmpty(seg.Data["name"], seg.Data["file"])
 	mime := firstNonEmpty(seg.Data["mime"], seg.Data["content_type"])
 	if seg.Attach != nil {
@@ -587,7 +753,7 @@ func (m *mattermostConn) loadImage(ctx context.Context, seg Segment) (mattermost
 		mime = firstNonEmpty(mime, seg.Attach.Mime)
 		if len(seg.Attach.Data) > 0 {
 			if name == "" {
-				name = "image.png"
+				name = defaultName
 			}
 			if mime == "" {
 				mime = http.DetectContentType(seg.Attach.Data)
@@ -600,10 +766,10 @@ func (m *mattermostConn) loadImage(ctx context.Context, seg Segment) (mattermost
 		ref = firstNonEmpty(ref, seg.Attach.URL, seg.Attach.File)
 	}
 	if ref == "" {
-		return mattermostUpload{}, errors.New("mattermost: image segment has no url or bytes")
+		return mattermostUpload{}, fmt.Errorf("mattermost: %s segment has no url or bytes", seg.Type)
 	}
 	if !strings.HasPrefix(strings.ToLower(ref), "http://") && !strings.HasPrefix(strings.ToLower(ref), "https://") {
-		return mattermostUpload{}, errors.New("mattermost: image file paths are not supported, use URL or bytes")
+		return mattermostUpload{}, fmt.Errorf("mattermost: %s file paths are not supported, use URL or bytes", seg.Type)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ref, nil)
 	if err != nil {
@@ -625,7 +791,7 @@ func (m *mattermostConn) loadImage(ctx context.Context, seg Segment) (mattermost
 		return mattermostUpload{}, errors.New("mattermost: fetched empty image")
 	}
 	if name == "" {
-		name = "image.png"
+		name = defaultName
 	}
 	if mime == "" {
 		mime = firstNonEmpty(strings.Split(resp.Header.Get("Content-Type"), ";")[0], http.DetectContentType(data))

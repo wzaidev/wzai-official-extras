@@ -10,9 +10,11 @@
   - 收到消息时记录 `(req_id, stream_id)` 上下文（按会话：私聊 userid / 群聊 chatid，TTL 10 分钟）；`adapter.send` 优先以 `aibot_respond_msg` + `stream{finish:true,content,msg_item}` 回复，返回 `message_id = stream_id`。
 - **Webhook 模式（`connection_mode: webhook`，默认）**：
   - `GET {webhook_path}`：验证 `msg_signature` 并解密 `echostr`；`POST {webhook_path}`：解析 JSON `{"encrypt":"..."}`、验证签名并 AES 解密（`receiveid` 为空，同 AstrBot `WXBizJsonMsgCrypt`）。
-  - 回调入站消息异步转为 `adapter.emit event` 并立即返回 `success`。
-- **消息推送/主动发送**：配置 `msg_push_webhook_url`（企业微信群机器人 Webhook，含 `key` 参数）时，长连接无可用 `req_id` 或 webhook 模式下通过该地址发送 `markdown_v2`（按 4096 字节分片）和 `image`（base64 + md5）。长连接回复失败也会回退到该 Webhook（未启用 `only_use_webhook_url_to_send` 时）。
-- **消息转换**：`text`（支持剥离 `@bot_name` 并生成 `at` 段）、`image`（URL + aeskey 元数据）、`mixed`（文本 + 图片）、`event`（`[eventtype事件]`，模板卡片事件取 `event_key`）；群聊 `chattype=group` 映射为 `message.group` + `group_id=chatid`；过滤 `from.userid == bot_id/name` 的自身消息；按 `msgid` 2 分钟去重。
+  - 回调入站消息异步转为 `adapter.emit event` 并立即返回 `success`；配置 `passive_reply_text` 时同步返回加密 JSON 流式响应（`encrypt`/`msgsignature`/`msg_signature`/`timestamp`/`nonce` 包裹 `{"msgtype":"stream","stream":{"id","finish":true,"content"}}`）。
+- **长连接发送重试**：`aibot_respond_msg` 等命令遇到 `errcode=6000`（系统繁忙）时自动重试最多 3 次（短退避），其他错误/超时立即返回。
+- **消息推送/主动发送**：配置 `msg_push_webhook_url`（企业微信群机器人 Webhook，含 `key` 参数）时，长连接无可用 `req_id` 或 webhook 模式下通过该地址发送 `markdown_v2`（按 4096 字节分片）、`image`（base64 + md5）、`voice`（base64 + md5）、`file`/`video`（先经 `webhook/upload_media` 上传取 `media_id`）。长连接 stream 回复仅支持图片，含语音/文件/视频或回复失败时回退到该 Webhook（未启用 `only_use_webhook_url_to_send` 时）。
+- **消息转换**：`text`（支持剥离 `@bot_name` 并生成 `at` 段）、`image`/`file`/`voice`/`video`（URL + aeskey + 名称/媒体元数据）、`mixed`（文本 + 图片）、`event`（模板卡片 `template_card_event` 提取 `event_key`/`task_id`/`card_type`/`button_key`；按钮回调支持 `button:`/`button_`/`btn:` 前缀与 base64(JSON/`key|value`) 解码；`welcome_msg` 提取欢迎语文本）；群聊 `chattype=group` 映射为 `message.group` + `group_id=chatid`；过滤 `from.userid == bot_id/name` 的自身消息；按 `msgid` 2 分钟去重。
+- **入站媒体下载/解密**：`download_inbound_media: true` 时下载 `image`/`file`/`voice`/`video` 段 URL（≤10 MiB），按 `aeskey`（16/32 字节 hex 或 base64）AES-CBC 解密后写入 segment attachment（保留 `data`/`mime`/`name`/`size`），失败仅记录日志不影响事件。
 - **安全**：webhook body 上限 1 MiB；AES 解密校验 PKCS7；不记录 secret/token/Webhook key；HTTP 超时控制。
 - **`adapter.api`**：`get_status`、`get_login_info`。
 
@@ -44,6 +46,8 @@ adapters:
         callback_host: 0.0.0.0
         webhook_path: /webhook/wecom-ai-bot
         msg_push_webhook_url: "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxx" # 建议配置，用于回复
+        passive_reply_text: ""                  # 可选，Webhook 模式同步加密 stream 回复内容
+        download_inbound_media: false           # 可选，下载/解密入站图片/文件
 ```
 
 `msg_push_webhook_url` 必须是 http(s) URL 且包含非空 `key` 查询参数；`only_use_webhook_url_to_send: true` 时必须配置该字段。兼容 AstrBot 别名：`wecom_ai_bot_connection_mode`、`callback_server_host`、`wecom_ai_bot_name`、`wecomaibot_heartbeat_interval` 等。
@@ -54,12 +58,11 @@ adapters:
 
 ## 未实现 / 限制
 
-- **Webhook 模式的被动加密流式响应**未实现：插件对回调直接返回 `success`，回复依赖 `msg_push_webhook_url`；若未配置该 URL，webhook 模式下 `adapter.send` 会报错（AstrBot 的 HTTP 回调 `stream` 轮询加密响应协议未移植）。
-- 长连接 `aibot_respond_welcome_msg`（进会话欢迎语）、`aibot_respond_update_msg`（模板卡片更新）、按钮回调 `encode/decode_button_callback`、`initial_respond_text` 初始流式占位未实现。
-- 长连接发送失败未做 AstrBot 的 `errcode=6000` 重试；模板卡片发送（`template_card`）未实现。
-- 入站图片不下载/解密（仅保留 URL 与 aeskey 元数据）；出站图片支持 `attachment.data` 或 http(s) URL（≤10 MB），经 base64+md5 发送。非图片多媒体（语音/视频/文件）发送未实现。
-- AstrBot 的 HTTP webhook 流式分片队列（`WecomAIQueueMgr` 累积/断点）未移植。
-
+- 长连接 `aibot_respond_welcome_msg` 自动发送欢迎语、`aibot_respond_update_msg` 模板卡片更新、`initial_respond_text` 初始流式占位尚未实现（欢迎语/模板卡片/按钮回调仅完成解析并转为事件）。
+- Webhook 被动流式响应为单条 `finish:true` 完整回复，不含分片队列/断点续传（AstrBot `WecomAIQueueMgr` 未移植）；未配置 `passive_reply_text` 时仍返回 `success`。
+- 模板卡片发送（`template_card`）未实现；长连接 stream 的 `msg_item` 仅支持图片，语音/视频/文件发送仅支持 Webhook 群机器人路径。
+- `errcode=6000` 重试仅作用于带等待响应的命令（`aibot_respond_msg`/`ping` 等），重试次数上限 3。
+- 入站媒体 `aeskey` 仅支持 16/32 字节 hex/base64 的 AES-CBC；若需落盘请由宿主处理 attachment bytes。
 ## 第三方依赖与许可
 
 - `github.com/gorilla/websocket` v1.5.3 — **BSD-3-Clause**（Copyright (c) 2013 The Gorilla WebSocket Authors；见 <https://github.com/gorilla/websocket/blob/master/LICENSE>）。用于长连接 WebSocket 客户端。

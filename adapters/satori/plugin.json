@@ -2,12 +2,23 @@
   "id": "satori",
   "name": "Satori",
   "description": "Satori protocol adapter: WebSocket event stream (IDENTIFY/READY/EVENT/PING) plus HTTP API (message.create, message.delete). Ported from AstrBot satori.",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "kind": "adapter",
   "license": "AGPL-3.0-or-later",
   "author": "wzaidev",
-  "permissions": ["adapter", "events", "log", "send_message", "network"],
-  "tags": ["satori", "websocket", "adapter", "astrbot-port"],
+  "permissions": [
+    "adapter",
+    "events",
+    "log",
+    "send_message",
+    "network"
+  ],
+  "tags": [
+    "satori",
+    "websocket",
+    "adapter",
+    "astrbot-port"
+  ],
   "homepage": "https://github.com/wzaidev/wzai-official-extras/tree/main/adapters/satori",
   "build": {
     "package": ".",
@@ -16,13 +27,67 @@
   "schema": {
     "adapter_fields": [],
     "instance_fields": [
-      {"key": "name", "label": "Instance name", "type": "text", "placeholder": "satori"},
-      {"key": "endpoint", "label": "Event WebSocket endpoint", "type": "text", "required": true, "default": "ws://localhost:5140/satori/v1/events", "placeholder": "ws://localhost:5140/satori/v1/events", "description": "Satori event WebSocket URL (ws:// or wss://)."},
-      {"key": "api_base_url", "label": "HTTP API base URL", "type": "text", "default": "http://localhost:5140/satori/v1", "placeholder": "http://localhost:5140/satori/v1", "description": "Satori HTTP API base URL (for message.create / message.delete)."},
-      {"key": "token", "label": "Token", "type": "secret", "description": "Satori access token (sent in IDENTIFY and bearer auth)."},
-      {"key": "auto_reconnect", "label": "Auto reconnect", "type": "switch", "default": true},
-      {"key": "heartbeat_interval", "label": "Heartbeat interval (s)", "type": "number", "default": 10},
-      {"key": "reconnect_delay", "label": "Reconnect delay (s)", "type": "number", "default": 5}
+      {
+        "key": "name",
+        "label": "Instance name",
+        "type": "text",
+        "placeholder": "satori"
+      },
+      {
+        "key": "endpoint",
+        "label": "Event WebSocket endpoint",
+        "type": "text",
+        "required": true,
+        "default": "ws://localhost:5140/satori/v1/events",
+        "placeholder": "ws://localhost:5140/satori/v1/events",
+        "description": "Satori event WebSocket URL (ws:// or wss://)."
+      },
+      {
+        "key": "api_base_url",
+        "label": "HTTP API base URL",
+        "type": "text",
+        "default": "http://localhost:5140/satori/v1",
+        "placeholder": "http://localhost:5140/satori/v1",
+        "description": "Satori HTTP API base URL (for message.create / message.delete)."
+      },
+      {
+        "key": "token",
+        "label": "Token",
+        "type": "secret",
+        "description": "Satori access token (sent in IDENTIFY and bearer auth)."
+      },
+      {
+        "key": "auto_reconnect",
+        "label": "Auto reconnect",
+        "type": "switch",
+        "default": true
+      },
+      {
+        "key": "heartbeat_interval",
+        "label": "Heartbeat interval (s)",
+        "type": "number",
+        "default": 10
+      },
+      {
+        "key": "reconnect_delay",
+        "label": "Reconnect delay (s)",
+        "type": "number",
+        "default": 5
+      },
+      {
+        "key": "max_upload_bytes",
+        "label": "Max upload size (bytes)",
+        "type": "number",
+        "default": 10485760,
+        "description": "Maximum bytes accepted for /upload media uploads."
+      },
+      {
+        "key": "cache_ttl",
+        "label": "Info cache TTL (s)",
+        "type": "number",
+        "default": 300,
+        "description": "Cache lifetime for guild/member.list lookups."
+      }
     ],
     "instance_default": {
       "name": "satori",
@@ -30,7 +95,9 @@
       "api_base_url": "http://localhost:5140/satori/v1",
       "auto_reconnect": true,
       "heartbeat_interval": 10,
-      "reconnect_delay": 5
+      "reconnect_delay": 5,
+      "max_upload_bytes": 10485760,
+      "cache_ttl": 300
     }
   }
 }

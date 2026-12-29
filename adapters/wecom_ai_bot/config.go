@@ -94,6 +94,8 @@ type InstanceConfig struct {
 	MsgPushWebhookURL       Str    `json:"msg_push_webhook_url"`
 	BotName                 Str    `json:"bot_name"`
 	OnlyUseWebhookURL       bool   `json:"only_use_webhook_url_to_send"`
+	PassiveReplyText        Str    `json:"passive_reply_text"`
+	DownloadInboundMedia    bool   `json:"download_inbound_media"`
 }
 
 func (c InstanceConfig) reconnectEnabled() bool { return c.Reconnect == nil || *c.Reconnect }
@@ -263,6 +265,7 @@ func validateInstance(c *InstanceConfig, index int, seen map[string]int) error {
 	c.WSURL = Str(strings.TrimSpace(c.WSURL.String()))
 	c.MsgPushWebhookURL = Str(strings.TrimSpace(c.MsgPushWebhookURL.String()))
 	c.BotName = Str(strings.TrimSpace(c.BotName.String()))
+	c.PassiveReplyText = Str(strings.TrimSpace(c.PassiveReplyText.String()))
 	c.CallbackHost = Str(c.callbackHost())
 	c.WebhookPath = Str(c.webhookPath())
 	if c.Name == "" {
@@ -427,6 +430,10 @@ func adapterSchema() AdapterSchema {
 			{Key: "bot_name", Label: "Bot name", Type: "text",
 				Description: "Optional @mention name stripped from incoming text."},
 			{Key: "only_use_webhook_url_to_send", Label: "Only send via webhook URL", Type: "switch", Default: false},
+			{Key: "passive_reply_text", Label: "Webhook passive reply text", Type: "textarea",
+				Description: "If set, webhook callbacks return an encrypted stream response with this content."},
+			{Key: "download_inbound_media", Label: "Download/decrypt inbound media", Type: "switch", Default: false,
+				Description: "Download image/file media URLs and decrypt with the provided aeskey into segment attachments."},
 		},
 	}
 }

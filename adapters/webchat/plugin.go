@@ -185,6 +185,10 @@ func (a *pluginAdapter) API(payload []byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	params := map[string]any{}
+	if len(req.Params) > 0 && strings.TrimSpace(string(req.Params)) != "null" {
+		_ = json.Unmarshal(req.Params, &params)
+	}
 	switch strings.ToLower(strings.TrimSpace(req.Action)) {
 	case "get_status":
 		return map[string]any{
@@ -202,7 +206,18 @@ func (a *pluginAdapter) API(payload []byte) (any, error) {
 			"nickname": c.cfg.Name,
 		}, nil
 	case "delete_msg":
-		return nil, errors.New("webchat: delete_msg is not supported")
+		msgID := strings.TrimSpace(toStr(params["message_id"]))
+		if msgID == "" {
+			msgID = strings.TrimSpace(toStr(params["id"]))
+		}
+		if msgID == "" {
+			return nil, errors.New("webchat: delete_msg requires message_id")
+		}
+		deleted := c.deleteHistoryMessage(msgID)
+		return map[string]any{"ok": true, "deleted": deleted, "message_id": msgID}, nil
+	case "stream_chunk", "stream_delta":
+		event := c.broadcastStreamChunk(params)
+		return map[string]any{"ok": true, "event": event}, nil
 	default:
 		return nil, fmt.Errorf("webchat: unsupported api action %q", req.Action)
 	}

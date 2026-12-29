@@ -33,6 +33,10 @@ type satoriClient struct {
 	activeBots      []string
 	privateChannels map[string]string // botID+"\x00"+userID -> channelID
 
+	infoMu      sync.Mutex
+	guildCache  map[string]satoriCacheEntry
+	memberCache map[string]satoriCacheEntry
+
 	stopOnce sync.Once
 	done     chan struct{}
 }
@@ -42,6 +46,8 @@ func newSatoriClient(cfg InstanceConfig) *satoriClient {
 		cfg:             cfg,
 		httpClient:      &http.Client{Timeout: 20 * time.Second},
 		privateChannels: map[string]string{},
+		guildCache:      map[string]satoriCacheEntry{},
+		memberCache:     map[string]satoriCacheEntry{},
 		done:            make(chan struct{}),
 	}
 }
@@ -339,11 +345,8 @@ func (c *satoriClient) handleDisconnect(reason string) {
 }
 
 func (c *satoriClient) handleEvent(ev satoriEventData) {
-	if ev.Type != "" && ev.Type != "message-created" {
-		return
-	}
 	defaultLogin := c.FirstLogin()
-	payload := convertSatoriMessageEvent(ev, defaultLogin, time.Now().Unix())
+	payload := convertSatoriEvent(ev, defaultLogin, time.Now().Unix())
 	if payload == nil {
 		return
 	}
@@ -454,6 +457,10 @@ func (c *satoriClient) postAPI(path string, payload any, botID string, out any) 
 }
 
 func (c *satoriClient) sendMessage(targetType, channelID string, content string, botID string) (*SentMessage, error) {
+	return c.sendMessageWithResources(targetType, channelID, content, nil, botID)
+}
+
+func (c *satoriClient) sendMessageWithResources(targetType, channelID string, content string, resources []map[string]any, botID string) (*SentMessage, error) {
 	if strings.TrimSpace(channelID) == "" {
 		return nil, errors.New("satori: channel_id is required")
 	}
@@ -464,10 +471,14 @@ func (c *satoriClient) sendMessage(targetType, channelID string, content string,
 		ID        string `json:"id"`
 		MessageID string `json:"message_id"`
 	}
-	if _, err := c.postAPI("/message.create", map[string]any{
+	body := map[string]any{
 		"channel_id": channelID,
 		"content":    content,
-	}, botID, &result); err != nil {
+	}
+	if len(resources) > 0 {
+		body["resources"] = resources
+	}
+	if _, err := c.postAPI("/message.create", body, botID, &result); err != nil {
 		return nil, err
 	}
 	id := result.ID

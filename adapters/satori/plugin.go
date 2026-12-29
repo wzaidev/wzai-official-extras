@@ -179,7 +179,14 @@ func (a *pluginAdapter) Send(payload []byte) (*SentMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	content := buildSatoriContent(msg)
+	botID := strings.TrimSpace(req.BotID)
+	if botID == "" {
+		botID = c.FirstLogin().userID()
+	}
+	content, resources, err := buildSatoriOutbound(c, botID, msg)
+	if err != nil {
+		return nil, err
+	}
 	if content == "" {
 		return nil, errors.New("satori: message content is empty")
 	}
@@ -192,10 +199,6 @@ func (a *pluginAdapter) Send(payload []byte) (*SentMessage, error) {
 			targetType = "private"
 		}
 	}
-	botID := strings.TrimSpace(req.BotID)
-	if botID == "" {
-		botID = c.FirstLogin().userID()
-	}
 	var channelID string
 	switch targetType {
 	case "group":
@@ -207,6 +210,9 @@ func (a *pluginAdapter) Send(payload []byte) (*SentMessage, error) {
 		}
 		channelID = c.privateChannel(botID, uid)
 		if channelID == "" {
+			channelID = c.resolvePrivateChannel(botID, uid)
+		}
+		if channelID == "" {
 			channelID = uid
 		}
 	default:
@@ -215,7 +221,7 @@ func (a *pluginAdapter) Send(payload []byte) (*SentMessage, error) {
 	if channelID == "" {
 		return nil, fmt.Errorf("satori: target %s id is required", targetType)
 	}
-	return c.sendMessage(targetType, channelID, content, botID)
+	return c.sendMessageWithResources(targetType, channelID, content, resources, botID)
 }
 
 func (a *pluginAdapter) API(payload []byte) (any, error) {
@@ -268,6 +274,24 @@ func (a *pluginAdapter) API(payload []byte) (any, error) {
 			return nil, err
 		}
 		return map[string]any{"ok": true}, nil
+	case "get_guild":
+		guild, cached, err := c.getGuild(req.BotID, toStr(params["guild_id"]))
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"guild": guild, "cached": cached}, nil
+	case "get_guild_members":
+		members, cached, err := c.listGuildMembers(req.BotID, toStr(params["guild_id"]))
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"members": members, "cached": cached}, nil
+	case "get_guild_member":
+		member, cached, err := c.guildMember(req.BotID, toStr(params["guild_id"]), toStr(params["user_id"]))
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"member": member, "cached": cached}, nil
 	default:
 		return nil, fmt.Errorf("satori: unsupported api action %q", req.Action)
 	}

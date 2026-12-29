@@ -2,7 +2,7 @@
   "id": "weixin_official_account",
   "name": "weixin_official_account",
   "description": "WeChat Official Account (微信公众号) adapter for wzai: encrypted callback verification/decryption and customer-service REST sending, ported from AstrBot weixin_official_account.",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "kind": "adapter",
   "license": "AGPL-3.0-or-later",
   "permissions": [

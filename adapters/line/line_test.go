@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -380,5 +381,180 @@ func TestEmitQueueBounded(t *testing.T) {
 	}
 	if len(q.drain()) != maxQueuedHostCalls {
 		t.Fatal("drain mismatch")
+	}
+}
+
+func TestLinePostbackTemplateQuickReply(t *testing.T) {
+	ev := lineEvent{
+		Type:           "postback",
+		Timestamp:      1700000000000,
+		ReplyToken:     "rt-p",
+		WebhookEventID: "we-p",
+		Source:         lineSource{Type: "group", UserID: "u-1", GroupID: "g-1", GroupName: "G"},
+		Postback:       &linePostback{Data: "menu=1&act=open", Params: map[string]any{"date": "2026-01-01"}},
+	}
+	p := convertLineEvent(ev, "linebot", 1800000000)
+	if p == nil {
+		t.Fatal("nil postback event")
+	}
+	if p.Kind != "notice" || p.NoticeType != "postback" || p.Type != "notice.postback" {
+		t.Fatalf("bad postback kind: %+v", p)
+	}
+	if p.Text != "menu=1&act=open" || p.GroupID != "g-1" || p.UserID != "u-1" || p.MessageID != "we-p" {
+		t.Fatalf("bad postback fields: %+v", p)
+	}
+	if !strings.Contains(p.RawMessage, `"date":"2026-01-01"`) {
+		t.Fatalf("postback params not in raw: %q", p.RawMessage)
+	}
+
+	ev.Type = "message"
+	ev.Message = &lineMessage{ID: "m-tpl", Type: "template", Title: "Pick one", AltText: "alt"}
+	if p := convertLineEvent(ev, "linebot", 1); p == nil || p.Text != "Pick one" || p.MessageType != "group" {
+		t.Fatalf("template event not parsed: %+v", p)
+	}
+	ev.Message = &lineMessage{
+		ID: "m-qr", Type: "text", Text: "tap",
+		QuickReply: &lineQuickReply{Items: []lineQuickReplyItem{
+			{Type: "action", Action: &struct {
+				Type        string `json:"type"`
+				Label       string `json:"label"`
+				Data        string `json:"data"`
+				Text        string `json:"text"`
+				DisplayText string `json:"displayText"`
+				URI         string `json:"uri"`
+			}{Type: "postback", Label: "Yes", Data: "answer=yes"}},
+		}},
+	}
+	qr := convertLineEvent(ev, "linebot", 1)
+	if qr == nil {
+		t.Fatal("nil quick reply event")
+	}
+	foundQR := false
+	for _, s := range qr.Message.Segments {
+		if s.Type == "quick_reply" {
+			foundQR = true
+			if s.Data["count"] != "1" || !strings.Contains(s.Data["items"], "answer=yes") {
+				t.Fatalf("bad quick_reply segment: %+v", s)
+			}
+		}
+	}
+	if !foundQR || qr.Text != "tap" {
+		t.Fatalf("quick reply missing: %+v", qr.Message)
+	}
+}
+
+func TestLineProfileMediaDownloadAndLongText(t *testing.T) {
+	var profileCalls, contentCalls int
+	var replyBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/v2/bot/profile/"):
+			profileCalls++
+			_, _ = w.Write([]byte(`{"userId":"u-9","displayName":"Alice","pictureUrl":"https://p/a","statusMessage":"hi"}`))
+		case r.URL.Path == "/v2/bot/message/m-img/content":
+			contentCalls++
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write([]byte("PNGDATA"))
+		case r.URL.Path == "/v2/bot/message/reply":
+			raw, _ := io.ReadAll(r.Body)
+			replyBody = nil
+			_ = json.Unmarshal(raw, &replyBody)
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	mediaDir := t.TempDir()
+	cfg := InstanceConfig{
+		Name: "l1", ChannelToken: "tok", ChannelSecret: "sec",
+		APIBaseURL: srv.URL, DataAPIBaseURL: srv.URL,
+		DownloadMedia: true, MediaDir: mediaDir, MaxMediaBytes: 1 << 20, ProfileCacheTTL: 60,
+	}
+	normalizeInstance(&cfg, 0)
+	c := newLineClient(cfg)
+	var got []EventPayload
+	c.onEvent = func(ev EventPayload) { got = append(got, ev) }
+
+	body := []byte(`{"destination":"Udest","events":[{"type":"message","mode":"active","timestamp":1700000000000,"replyToken":"rt-1","webhookEventId":"ev-img","source":{"type":"user","userId":"u-9"},"message":{"id":"m-img","type":"image"}}]}`)
+	req := httptest.NewRequest(http.MethodPost, "/line/webhook", strings.NewReader(string(body)))
+	req.Header.Set("X-Line-Signature", signLine("sec", body))
+	rr := httptest.NewRecorder()
+	c.handleWebhook(rr, req)
+	if rr.Code != 200 || len(got) != 1 {
+		t.Fatalf("code=%d events=%d", rr.Code, len(got))
+	}
+	ev := got[0]
+	if ev.Sender.Nickname != "Alice" || profileCalls != 1 {
+		t.Fatalf("profile not filled: nick=%q calls=%d", ev.Sender.Nickname, profileCalls)
+	}
+	if contentCalls != 1 || ev.Message == nil || len(ev.Message.Segments) != 1 || ev.Message.Segments[0].Type != "image" {
+		t.Fatalf("media not attached: contentCalls=%d segs=%+v", contentCalls, ev.Message)
+	}
+	att := ev.Message.Segments[0].Attach
+	if att == nil || string(att.Data) != "PNGDATA" || att.Mime != "image/png" || att.Size != 7 {
+		t.Fatalf("bad attachment: %+v", att)
+	}
+	if att.File == "" {
+		t.Fatal("media not persisted")
+	}
+	saved, err := os.ReadFile(att.File)
+	if err != nil || string(saved) != "PNGDATA" || !strings.HasPrefix(att.File, mediaDir) {
+		t.Fatalf("bad persisted media path=%s err=%v data=%q", att.File, err, saved)
+	}
+	// Second event reuses cached profile.
+	body2 := []byte(`{"destination":"Udest","events":[{"type":"message","mode":"active","timestamp":1700000000001,"webhookEventId":"ev-txt","source":{"type":"user","userId":"u-9"},"message":{"id":"m-txt","type":"text","text":"hello"}}]}`)
+	req = httptest.NewRequest(http.MethodPost, "/line/webhook", strings.NewReader(string(body2)))
+	req.Header.Set("X-Line-Signature", signLine("sec", body2))
+	rr = httptest.NewRecorder()
+	c.handleWebhook(rr, req)
+	if len(got) != 2 || got[1].Sender.Nickname != "Alice" || profileCalls != 1 {
+		t.Fatalf("profile cache miss: calls=%d nick=%q", profileCalls, got[1].Sender.Nickname)
+	}
+
+	// API actions: profile and content metadata/base64.
+	a := newPluginAdapter()
+	a.clients = []*lineClient{c}
+	a.instances = []InstanceConfig{cfg}
+	a.started = true
+	prof, err := a.API([]byte(`{"action":"get_profile","params":{"user_id":"u-9"}}`))
+	if err != nil || prof.(map[string]any)["nickname"] != "Alice" {
+		t.Fatalf("get_profile: %v err=%v", prof, err)
+	}
+	content, err := a.API([]byte(`{"action":"get_message_content","params":{"message_id":"m-img"}}`))
+	if err != nil {
+		t.Fatalf("get_message_content: %v", err)
+	}
+	cm := content.(map[string]any)
+	if cm["mime"] != "image/png" || cm["size"] != 7 || cm["data"] != "UE5HREFUQQ==" || cm["saved_path"] == "" {
+		t.Fatalf("bad content API: %v", cm)
+	}
+
+	// Long outbound text is split into multiple 5000-rune messages.
+	long := strings.Repeat("a", 5001)
+	if _, err := a.Send([]byte(`{"target":{"type":"private","user_id":"u-9"},"reply_token":"rt-x","message":"` + long + `"}`)); err != nil {
+		t.Fatalf("long send: %v", err)
+	}
+	msgs, _ := replyBody["messages"].([]any)
+	if len(msgs) != 2 {
+		t.Fatalf("expected 2 text chunks, got %d", len(msgs))
+	}
+	if len(msgs[0].(map[string]any)["text"].(string)) != 5000 || len(msgs[1].(map[string]any)["text"].(string)) != 1 {
+		t.Fatalf("bad chunk sizes: %d/%d", len(msgs[0].(map[string]any)["text"].(string)), len(msgs[1].(map[string]any)["text"].(string)))
+	}
+}
+
+func TestLineMediaLimit(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write([]byte("too-large-data"))
+	}))
+	defer srv.Close()
+	cfg := InstanceConfig{Name: "l1", ChannelToken: "tok", ChannelSecret: "sec", APIBaseURL: srv.URL, DataAPIBaseURL: srv.URL, MaxMediaBytes: 4}
+	normalizeInstance(&cfg, 0)
+	c := newLineClient(cfg)
+	if _, _, err := c.getMessageContent("m-1"); err == nil {
+		t.Fatal("expected max media error")
 	}
 }

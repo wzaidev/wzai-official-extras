@@ -2,12 +2,24 @@
   "id": "qqofficial_webhook",
   "name": "QQ Official (Webhook)",
   "description": "QQ official bot adapter using HTTP webhook callbacks with Ed25519 signature verification/challenge response and the official REST API for outbound messages, ported from AstrBot qqofficial_webhook.",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "kind": "adapter",
   "license": "AGPL-3.0-or-later",
   "author": "wzaidev",
-  "permissions": ["adapter", "events", "send_message", "log", "network"],
-  "tags": ["qq", "qqofficial", "webhook", "adapter", "astrbot-port"],
+  "permissions": [
+    "adapter",
+    "events",
+    "send_message",
+    "log",
+    "network"
+  ],
+  "tags": [
+    "qq",
+    "qqofficial",
+    "webhook",
+    "adapter",
+    "astrbot-port"
+  ],
   "homepage": "https://github.com/wzaidev/wzai-official-extras/tree/main/adapters/qqofficial_webhook",
   "build": {
     "package": ".",
@@ -16,19 +28,86 @@
   "schema": {
     "adapter_fields": [],
     "instance_fields": [
-      {"key": "name", "label": "Instance name", "type": "text", "required": true, "placeholder": "qq-webhook", "description": "Unique instance name."},
-      {"key": "app_id", "label": "App ID", "type": "text", "required": true, "description": "QQ Open Platform bot AppID (AstrBot: appid)."},
-      {"key": "app_secret", "label": "App Secret", "type": "secret", "required": true, "description": "QQ Open Platform bot AppSecret; also used as the Ed25519 webhook signature key (AstrBot: secret)."},
-      {"key": "sandbox", "label": "Sandbox", "type": "switch", "default": false, "description": "Use the QQ sandbox REST domain for outbound messages."},
-      {"key": "host", "label": "Listen host", "type": "text", "default": "0.0.0.0", "description": "Webhook callback listen address (AstrBot: callback_server_host)."},
-      {"key": "port", "label": "Listen port", "type": "number", "default": 6196, "description": "Webhook callback listen port (AstrBot: port)."},
-      {"key": "path", "label": "Callback path", "type": "text", "default": "/astrbot-qo-webhook/callback", "description": "HTTP POST callback path."}
+      {
+        "key": "name",
+        "label": "Instance name",
+        "type": "text",
+        "required": true,
+        "placeholder": "qq-webhook",
+        "description": "Unique instance name."
+      },
+      {
+        "key": "app_id",
+        "label": "App ID",
+        "type": "text",
+        "required": true,
+        "description": "QQ Open Platform bot AppID (AstrBot: appid)."
+      },
+      {
+        "key": "app_secret",
+        "label": "App Secret",
+        "type": "secret",
+        "required": true,
+        "description": "QQ Open Platform bot AppSecret; also used as the Ed25519 webhook signature key (AstrBot: secret)."
+      },
+      {
+        "key": "sandbox",
+        "label": "Sandbox",
+        "type": "switch",
+        "default": false,
+        "description": "Use the QQ sandbox REST domain for outbound messages."
+      },
+      {
+        "key": "host",
+        "label": "Listen host",
+        "type": "text",
+        "default": "0.0.0.0",
+        "description": "Webhook callback listen address (AstrBot: callback_server_host)."
+      },
+      {
+        "key": "port",
+        "label": "Listen port",
+        "type": "number",
+        "default": 6196,
+        "description": "Webhook callback listen port (AstrBot: port)."
+      },
+      {
+        "key": "path",
+        "label": "Callback path",
+        "type": "text",
+        "default": "/astrbot-qo-webhook/callback",
+        "description": "HTTP POST callback path."
+      },
+      {
+        "key": "replay_window_seconds",
+        "label": "Signature replay window (s)",
+        "type": "number",
+        "default": 300,
+        "description": "Reject signed callbacks whose timestamp is outside this window and cache signatures/event IDs."
+      },
+      {
+        "key": "media_max_bytes",
+        "label": "Media size limit (bytes)",
+        "type": "number",
+        "default": 10485760,
+        "description": "Maximum media/attachment size accepted (default 10 MiB)."
+      },
+      {
+        "key": "profile_cache_seconds",
+        "label": "Profile cache TTL (s)",
+        "type": "number",
+        "default": 600,
+        "description": "Cache lifetime for /v2/users/{id}/info lookups."
+      }
     ],
     "instance_default": {
       "sandbox": false,
       "host": "0.0.0.0",
       "port": 6196,
-      "path": "/astrbot-qo-webhook/callback"
+      "path": "/astrbot-qo-webhook/callback",
+      "replay_window_seconds": 300,
+      "media_max_bytes": 10485760,
+      "profile_cache_seconds": 600
     }
   }
 }

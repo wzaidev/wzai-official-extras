@@ -23,6 +23,9 @@ type InstanceConfig struct {
 	BotID                    string `json:"bot_id"`
 	Reconnect                *bool  `json:"reconnect"`
 	ReconnectIntervalSeconds int64  `json:"reconnect_interval_seconds"`
+	MediaMaxBytes            int64  `json:"media_max_bytes"`
+	ProfileCacheSeconds      int64  `json:"profile_cache_seconds"`
+	EnableProfileEnrichment  *bool  `json:"enable_profile_enrichment"`
 }
 
 func (c InstanceConfig) botID() string {
@@ -45,6 +48,24 @@ func (c InstanceConfig) reconnectInterval() int64 {
 		return c.ReconnectIntervalSeconds
 	}
 	return 5
+}
+
+func (c InstanceConfig) mediaMaxBytes() int64 {
+	if c.MediaMaxBytes > 0 {
+		return c.MediaMaxBytes
+	}
+	return 10 << 20
+}
+
+func (c InstanceConfig) profileCacheSeconds() int64 {
+	if c.ProfileCacheSeconds > 0 {
+		return c.ProfileCacheSeconds
+	}
+	return 600
+}
+
+func (c InstanceConfig) profileEnrichmentEnabled() bool {
+	return c.EnableProfileEnrichment == nil || *c.EnableProfileEnrichment
 }
 
 func (c InstanceConfig) intents() int {
@@ -172,6 +193,16 @@ func normalizeInstance(c *InstanceConfig) {
 	if c.ReconnectIntervalSeconds == 0 {
 		c.ReconnectIntervalSeconds = 5
 	}
+	if c.MediaMaxBytes == 0 {
+		c.MediaMaxBytes = 10 << 20
+	}
+	if c.ProfileCacheSeconds == 0 {
+		c.ProfileCacheSeconds = 600
+	}
+	if c.EnableProfileEnrichment == nil {
+		v := true
+		c.EnableProfileEnrichment = &v
+	}
 }
 
 func validateInstance(c InstanceConfig, index int, seen, seenBot map[string]int) error {
@@ -194,6 +225,12 @@ func validateInstance(c InstanceConfig, index int, seen, seenBot map[string]int)
 	}
 	if c.ReconnectIntervalSeconds < 0 {
 		return fmt.Errorf("%s.reconnect_interval_seconds must not be negative", prefix)
+	}
+	if c.MediaMaxBytes < 0 || c.MediaMaxBytes > 100<<20 {
+		return fmt.Errorf("%s.media_max_bytes must be between 0 and %d", prefix, 100<<20)
+	}
+	if c.ProfileCacheSeconds < 0 {
+		return fmt.Errorf("%s.profile_cache_seconds must not be negative", prefix)
 	}
 	botID := c.botID()
 	if prev, ok := seenBot[botID]; ok {
@@ -263,6 +300,9 @@ func adapterSchema() AdapterSchema {
 			"enable_guild_direct_message": false,
 			"reconnect":                   true,
 			"reconnect_interval_seconds":  5,
+			"media_max_bytes":             10 << 20,
+			"profile_cache_seconds":       600,
+			"enable_profile_enrichment":   true,
 		},
 		InstanceFields: []AdapterField{
 			{Key: "name", Label: "Instance name", Type: "text", Required: true,
@@ -279,6 +319,12 @@ func adapterSchema() AdapterSchema {
 				Description: "Subscribe to DIRECT_MESSAGE_CREATE."},
 			{Key: "reconnect", Label: "Reconnect", Type: "switch", Default: true},
 			{Key: "reconnect_interval_seconds", Label: "Reconnect interval (s)", Type: "number", Default: 5},
+			{Key: "media_max_bytes", Label: "Media size limit (bytes)", Type: "number", Default: 10 << 20,
+				Description: "Maximum inbound/outbound media size accepted (default 10 MiB)."},
+			{Key: "profile_cache_seconds", Label: "Profile cache TTL (s)", Type: "number", Default: 600,
+				Description: "Cache lifetime for /v2/users/{id}/info lookups."},
+			{Key: "enable_profile_enrichment", Label: "Profile enrichment", Type: "switch", Default: true,
+				Description: "Fill missing sender nickname/role via the user info API (cached)."},
 		},
 	}
 }
