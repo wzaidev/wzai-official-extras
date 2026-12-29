@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generated_at": "2026-12-28T23:51:01Z",
+  "generated_at": "2026-12-28T23:57:43Z",
   "repository": "https://github.com/wzaidev/wzai-official-extras",
   "plugins": [
     {
@@ -30,8 +30,18 @@
       "platforms": {
         "windows-amd64": {
           "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/aiocqhttp-windows-amd64.dll",
-          "sha256": "cb0872a03d7d3e1dd7e387e645020876d55743fbd6b7a78382cfca69702221f9",
-          "size": 7715328
+          "sha256": "0ef6d6c2e8eb02f199aa443b20e86801ccf3c5aea7be9c754123da75d33fc7cd",
+          "size": 7731200
+        },
+        "linux-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/aiocqhttp-linux-amd64.so",
+          "sha256": "6f81b0505f17a04894b40a0d8598c2e9cea6ca32a872b6a80be6f17e1208bfae",
+          "size": 8321848
+        },
+        "linux-arm64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/aiocqhttp-linux-arm64.so",
+          "sha256": "0ab3a1a2249c8917bd05edb88f5a7d19de18f8ed573fcee00cd924b8c8bedf23",
+          "size": 7740456
         }
       },
       "author": "wzaidev"
@@ -62,8 +72,18 @@
       "platforms": {
         "windows-amd64": {
           "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/dingtalk-windows-amd64.dll",
-          "sha256": "560a8f98f6a9f3ec4869a657987feabc824dfb07fb4fb1254a1d970e35c898bc",
-          "size": 7215104
+          "sha256": "37d369673fce8179a74aa8cee2fc42e854189d69668b823f67aaef49e8bcd5e8",
+          "size": 7228928
+        },
+        "linux-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/dingtalk-linux-amd64.so",
+          "sha256": "a2252c6267d7e0bca3377daacd1ed6205522028efe30c5491cb38a93d2b39c9a",
+          "size": 7771640
+        },
+        "linux-arm64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/dingtalk-linux-arm64.so",
+          "sha256": "9356dd8ee580adf886169d4b4e76f0e577adbb28ec47d7d32a4e9e160fa3b729",
+          "size": 7210664
         }
       },
       "author": "wzaidev"
@@ -91,8 +111,18 @@
       "platforms": {
         "windows-amd64": {
           "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/discord-windows-amd64.dll",
-          "sha256": "77eee7891453c009dd1d62ef6b08b3005e34eba67a907207a10843ddd53c6ec3",
-          "size": 7252992
+          "sha256": "a960113de82119180e7c9a110c6f11d933488eee7ca083c970e32d7e3b08fe56",
+          "size": 7266816
+        },
+        "linux-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/discord-linux-amd64.so",
+          "sha256": "afdc215ec8317ff03f5db5f19d33055b8219b633a6876321e699c8716bff834f",
+          "size": 7819768
+        },
+        "linux-arm64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/discord-linux-arm64.so",
+          "sha256": "8b5ac60ef76f701194a9ba30938777fa4daf10e93679cd164fe05f63bebf5eb8",
+          "size": 7213736
         }
       }
     },
@@ -118,8 +148,18 @@
       "platforms": {
         "windows-amd64": {
           "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/gooq-windows-amd64.dll",
-          "sha256": "fe95cd63d7b26b82bdeabda601f797d4fe765e8270111741235dcbdbe0484428",
-          "size": 14990336
+          "sha256": "fc302e3203068322f8132455ce9909c68a73f35fa4d11351344a5914fc2dcb1d",
+          "size": 15004160
+        },
+        "linux-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/gooq-linux-amd64.so",
+          "sha256": "08bf063f482aec1668f2c9353d17805d8c48f38f10acff2e4e787943526a6a5b",
+          "size": 16717808
+        },
+        "linux-arm64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/gooq-linux-arm64.so",
+          "sha256": "db3d66c769f3c052bb1cf9037befdd147fb1a1cd029556d34a5bf231d763e704",
+          "size": 15334024
         }
       }
     },
@@ -148,8 +188,18 @@
       "platforms": {
         "windows-amd64": {
           "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/kook-windows-amd64.dll",
-          "sha256": "cb0d89e765ea08252ec17f98d5001287fe9a2b70ea42d0b93ab0a36f9222bc1e",
-          "size": 7472640
+          "sha256": "071a1936eceef5c7321911606a80db1334dfd2bc866316dc23e90b5355c1bdb7",
+          "size": 7486976
+        },
+        "linux-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/kook-linux-amd64.so",
+          "sha256": "8dd66e21406fe34540c9b2c6091128dfa2b4287942b6461a431871e3adb900bf",
+          "size": 8061976
+        },
+        "linux-arm64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/kook-linux-arm64.so",
+          "sha256": "c2f6bf802cea27ebd0f0446629a8e9be3a232f41738ad62f0cf44c0ca5b7fdcd",
+          "size": 7460072
         }
       },
       "author": "wzaidev"
@@ -179,8 +229,18 @@
       "platforms": {
         "windows-amd64": {
           "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/lark-windows-amd64.dll",
-          "sha256": "5b9b363509ab97f23d67902be02090fe391a99c59070deeac849cb7bb641dfa5",
-          "size": 7818240
+          "sha256": "9ffa3ff7bcb1f862843b62fade04bd7e69e460f8539c59dc47cce7fbdba8d861",
+          "size": 7833088
+        },
+        "linux-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/lark-linux-amd64.so",
+          "sha256": "a255bf14161ac68066860ff3103f107c01f6929fdc733b3ad405ed0176f934f6",
+          "size": 8435768
+        },
+        "linux-arm64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/lark-linux-arm64.so",
+          "sha256": "45e7abaee09a20abcb7236bf7ec688a0547080469c0088ddd88445f3c7d91c23",
+          "size": 7788744
         }
       },
       "author": "wzaidev"
@@ -210,8 +270,18 @@
       "platforms": {
         "windows-amd64": {
           "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/line-windows-amd64.dll",
-          "sha256": "c633fbf9f247794c3b012b877e7d4521c82b2826ee56b8c2272e340f633d678b",
-          "size": 7459328
+          "sha256": "15b9d03487dbdb883b96ca7e41fde109a9390c5f35c8a5018751ce5f81ffb602",
+          "size": 7474176
+        },
+        "linux-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/line-linux-amd64.so",
+          "sha256": "a5cd60f924072ffdc27d51bee6b43347bfe9ac2385da7681214c70f95d577d31",
+          "size": 8050328
+        },
+        "linux-arm64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/line-linux-arm64.so",
+          "sha256": "d228dd2e15377c6c86f1e72f6190059224f6a23ebcc89402f5a80ff1c392e7d4",
+          "size": 7472968
         }
       },
       "author": "wzaidev"
@@ -239,8 +309,18 @@
       "platforms": {
         "windows-amd64": {
           "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/mattermost-windows-amd64.dll",
-          "sha256": "cc43115409756b166443117752ec8aa99eef836057d8a1c3250d8540a4ea4ea0",
-          "size": 7491072
+          "sha256": "583d9575adb33c53947574ea6bb63d5ce5f3d4c9cd9c5adacaddf5a3a8f503cd",
+          "size": 7504896
+        },
+        "linux-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/mattermost-linux-amd64.so",
+          "sha256": "ab8f247b66c7d3e405718ca934e7a4950ddec8eb77c157b8b7d7599eb6992803",
+          "size": 8081528
+        },
+        "linux-arm64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/mattermost-linux-arm64.so",
+          "sha256": "e17350cb7e988bc22c7031babd93278565c635e943eacf522a1362b07e23b467",
+          "size": 7463176
         }
       }
     },
@@ -268,8 +348,18 @@
       "platforms": {
         "windows-amd64": {
           "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/misskey-windows-amd64.dll",
-          "sha256": "23590bf2f7210afa8e8212bd8202a8263970fc384aaf1f82a00458c397e5bc46",
-          "size": 7510016
+          "sha256": "880ea3421b5ea1d14f7684b5e3636e52d7e389ca4260fa65bf9889a0b186271d",
+          "size": 7523840
+        },
+        "linux-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/misskey-linux-amd64.so",
+          "sha256": "b754ddd1566e1cab569796fb7b09e27f27daccc522ffcee88fa9776475cc2d35",
+          "size": 8097880
+        },
+        "linux-arm64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/misskey-linux-arm64.so",
+          "sha256": "3c669010a63b77f4b552ff278af446610aca60ebe34d93c538e2cdf0188e37dd",
+          "size": 7463176
         }
       }
     },
@@ -299,8 +389,18 @@
       "platforms": {
         "windows-amd64": {
           "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/qqofficial-windows-amd64.dll",
-          "sha256": "2b19db3206af12576ec8111dd5b66812b300981cfa1e127255426b809fb27898",
-          "size": 7484928
+          "sha256": "c166d06af609e8b0dc8c96aa000ff3520e1a54b6b3785e7f0f83c3920e909e9c",
+          "size": 7498752
+        },
+        "linux-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/qqofficial-linux-amd64.so",
+          "sha256": "f459b8f14b6094e725dce5d35d6692d618aee87532b405e0b6ad059715bfd16e",
+          "size": 8070136
+        },
+        "linux-arm64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/qqofficial-linux-arm64.so",
+          "sha256": "caa4a54a125837392508e24b28c18bb673967e91ed4e1fc0a639db2bfbacf4ff",
+          "size": 7460040
         }
       },
       "author": "wzaidev"
@@ -330,8 +430,18 @@
       "platforms": {
         "windows-amd64": {
           "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/qqofficial_webhook-windows-amd64.dll",
-          "sha256": "b356e1935f62138d57af6266f17342ef2714990f60bec8b834878535483ea6aa",
-          "size": 7814656
+          "sha256": "9e099432db0d678acbe07e5453a25356ab20efb34c8fa0d5dcacdf8568086b29",
+          "size": 7828992
+        },
+        "linux-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/qqofficial_webhook-linux-amd64.so",
+          "sha256": "c470f1fb45d786a7a4d5e90072f102008988a290bf73653fffd91812de53979e",
+          "size": 8435736
+        },
+        "linux-arm64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/qqofficial_webhook-linux-arm64.so",
+          "sha256": "aefd61c356b3a7d47a3af6ae251d25a51fbff92325a427fb8b1a9528223dc13c",
+          "size": 7788712
         }
       },
       "author": "wzaidev"
@@ -360,8 +470,18 @@
       "platforms": {
         "windows-amd64": {
           "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/satori-windows-amd64.dll",
-          "sha256": "ed327c3e15f9d912f5f7e0e9d1f767d4a45f52c5c5312666f5df3d6b640df657",
-          "size": 7321088
+          "sha256": "276e1138533c0d6358e8fe216d381f4d11550e50d6cff58be25bc9029a7dfa44",
+          "size": 7334912
+        },
+        "linux-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/satori-linux-amd64.so",
+          "sha256": "c30b0b46b838d6cad1790282af20fcf5b8abcb62e2b402dba8eafd92c2cda6c3",
+          "size": 7945624
+        },
+        "linux-arm64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/satori-linux-arm64.so",
+          "sha256": "63e02e37fa322c9b696b09add0ae4b740efeffacc1e341b78b66997f723b732d",
+          "size": 7343688
         }
       },
       "author": "wzaidev"
@@ -390,8 +510,18 @@
       "platforms": {
         "windows-amd64": {
           "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/slack-windows-amd64.dll",
-          "sha256": "8377711a741d4fafc19eda7771137df69ed88ee392491f9d01148cd24de13ba2",
-          "size": 7961088
+          "sha256": "c87a3f5e39d00b85fd76ac4d2a5ac1036fec72e292b21388254c95d10a9e82e8",
+          "size": 7975424
+        },
+        "linux-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/slack-linux-amd64.so",
+          "sha256": "9cd1e6b3d6d973897a18db807ed3d2073e6439a4d31acdcc06b2e8e527af419a",
+          "size": 8587640
+        },
+        "linux-arm64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/slack-linux-arm64.so",
+          "sha256": "e32299689647c6b21620cea3838cc4ac4ef08268f5d54fe331b888b9378a8158",
+          "size": 7989832
         }
       }
     },
@@ -418,8 +548,18 @@
       "platforms": {
         "windows-amd64": {
           "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/telegram-windows-amd64.dll",
-          "sha256": "f94fd73e43dfe6ed4a23153426f9a6345757e3e507da1c77e2cc1e655158cc5e",
-          "size": 7090176
+          "sha256": "0f3ff7337d911dd003cbfb9e4807cbdb000dbcbb673fb12891b18c8c85452cc3",
+          "size": 7105024
+        },
+        "linux-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/telegram-linux-amd64.so",
+          "sha256": "de7e956172c7a1db6464d703ba9dc9aaeb9f91d0504c5b6cde1a5e2615fb8467",
+          "size": 7688312
+        },
+        "linux-arm64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/telegram-linux-arm64.so",
+          "sha256": "0cf579721107087cd608cd0421517e24270b3c03be9803eacb7d33682ef72635",
+          "size": 7139624
         }
       }
     },
@@ -448,8 +588,18 @@
       "platforms": {
         "windows-amd64": {
           "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/webchat-windows-amd64.dll",
-          "sha256": "3d02b2af2535bd59c275f8ffecced6bd3ec63aa32f20bd2011e756c97d42b815",
-          "size": 7211008
+          "sha256": "b67c96779164814eb5dc9c3bd7b8536428cda816f9a6b522aed63642ed196c28",
+          "size": 7224832
+        },
+        "linux-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/webchat-linux-amd64.so",
+          "sha256": "ac05cb1a0bc9c4fe74ab9414192a81a670b6bf045131d385445601a8b3d5e459",
+          "size": 7765016
+        },
+        "linux-arm64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/webchat-linux-arm64.so",
+          "sha256": "5012a23279bd2128f16b43596d95159dd8fc4a10bbcbd25b892ff1f1e1c1114a",
+          "size": 7212232
         }
       },
       "author": "wzaidev"
@@ -478,8 +628,18 @@
       "platforms": {
         "windows-amd64": {
           "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/wecom-windows-amd64.dll",
-          "sha256": "0144669874e5f44612edb5b869dd300d6f1248f6defc3ddc5355daaba8bb7744",
-          "size": 7582208
+          "sha256": "cac5b0cc58df4b62630d296cddad62cea6dbd442528371a6b8731532dedcfc97",
+          "size": 7597056
+        },
+        "linux-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/wecom-linux-amd64.so",
+          "sha256": "1b636bddec314599e9fdb64c0d2c1514e7b5a8544e6290de0893eec9a74dcc92",
+          "size": 8192088
+        },
+        "linux-arm64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/wecom-linux-arm64.so",
+          "sha256": "8a3e8b55c965ffade1046e4c8d5cd85f32dc88d362db7fd9b1e74ee329ddeac8",
+          "size": 7606504
         }
       }
     },
@@ -509,8 +669,18 @@
       "platforms": {
         "windows-amd64": {
           "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/wecom_ai_bot-windows-amd64.dll",
-          "sha256": "afc08493c4e25fc3898dfbb71e30a2afb0c4162dd316fba9565adbf578865dec",
-          "size": 7734784
+          "sha256": "c93ff277836c44c9bf4c5e28bdb04abc848aa19f74b25eca2327fa6e08dff80f",
+          "size": 7749632
+        },
+        "linux-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/wecom_ai_bot-linux-amd64.so",
+          "sha256": "33faf78c562a51e49ea3567c54f2da70772385746aa160f6d30157ebb8307666",
+          "size": 8338392
+        },
+        "linux-arm64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/wecom_ai_bot-linux-arm64.so",
+          "sha256": "970fcd9213dbc095c0907e7e81451f88679f4c2d0536456f54094733da34fced",
+          "size": 7740520
         }
       }
     },
@@ -539,8 +709,18 @@
       "platforms": {
         "windows-amd64": {
           "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/weixin_oc-windows-amd64.dll",
-          "sha256": "e7f119ea20901b53aa2993da4808c7f85c37ecb54395e9fce4eb8f73a84f37c1",
-          "size": 7001600
+          "sha256": "8da511a9ad4f74d4cf13c9b8ab9123862a05418eabc52075556d565a74ccd68b",
+          "size": 7016448
+        },
+        "linux-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/weixin_oc-linux-amd64.so",
+          "sha256": "c43bf656215b68fccf1118b4619392d3ead3213a947ea2a1f2734b63457ddca2",
+          "size": 7545176
+        },
+        "linux-arm64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/weixin_oc-linux-arm64.so",
+          "sha256": "00cd8f2bffe5d35b50f9a237783a6b6fdf5ce0fda4c458be65ada143ad3021f8",
+          "size": 6943208
         }
       }
     },
@@ -569,8 +749,18 @@
       "platforms": {
         "windows-amd64": {
           "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/weixin_official_account-windows-amd64.dll",
-          "sha256": "fa1cd40d1110e1e33b7c23b4e49f3495953fbcafea9d8a10ef2e411ef57008de",
-          "size": 7577600
+          "sha256": "a126bbd0e95f1f45b97ff30f782321fe3e54c33d587a362c4695331f905a2e1c",
+          "size": 7592960
+        },
+        "linux-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/weixin_official_account-linux-amd64.so",
+          "sha256": "04a503bd677866d728c93b80bdde1db8fc00d7cccf694457a94ae540f3e912f8",
+          "size": 8179800
+        },
+        "linux-arm64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.0.0/weixin_official_account-linux-arm64.so",
+          "sha256": "cebbcd78f8fa5425601f522296114db98e5e3089091118badf6aa217aa93a553",
+          "size": 7540968
         }
       }
     }
