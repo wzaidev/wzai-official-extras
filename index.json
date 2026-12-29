@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generated_at": "2026-12-29T05:28:24Z",
+  "generated_at": "2026-12-29T05:33:46Z",
   "repository": "https://github.com/wzaidev/wzai-official-extras",
   "plugins": [
     {
@@ -27,8 +27,38 @@
       "platforms": {
         "windows-amd64": {
           "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.1.0/official-extras-windows-amd64.dll",
-          "sha256": "aebba79ebcea155c299e141bf0e33ac0ae58c77dc2eae8ce6b53838fd9a7e4cf",
-          "size": 18916864
+          "sha256": "02dbb889363691b8abd4bc26a695ae66b75445033fd42ec486606737d9b04e44",
+          "size": 18933760
+        },
+        "linux-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.1.0/official-extras-linux-amd64.so",
+          "sha256": "c5c1a9c34c5fa27e5be5673d7770daa34a12562eada25241912e2bae0458e7b9",
+          "size": 20971344
+        },
+        "linux-arm64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.1.0/official-extras-linux-arm64.so",
+          "sha256": "3de23d7cb68a8f9f27dd4503619089820af6970ee6f32877aa321a1f82be3e09",
+          "size": 19214824
+        },
+        "linux-musl-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.1.0/official-extras-linux-musl-amd64.so",
+          "sha256": "ac88285f6e4e2c87522f687d310a942c7277ffbd4f7d4200d601d5b95a1488ef",
+          "size": 20971104
+        },
+        "linux-musl-arm64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.1.0/official-extras-linux-musl-arm64.so",
+          "sha256": "16f5d822b5fa347a72148b90d78412e5e6b7fec821327595a724b79ce669ead0",
+          "size": 19214016
+        },
+        "darwin-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.1.0/official-extras-darwin-amd64.dylib",
+          "sha256": "35bf612d4aa39daaa9a15c2ed6b0128aa0bd363ff5485b7b2c4c3f506d04486b",
+          "size": 18538680
+        },
+        "darwin-arm64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.1.0/official-extras-darwin-arm64.dylib",
+          "sha256": "5862248550edd4fe863f743e332e5413dcc18a8228e757b17a1df255dfd99fae",
+          "size": 16928018
         }
       }
     }
