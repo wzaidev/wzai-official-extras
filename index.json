@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generated_at": "2026-12-30T10:53:56Z",
+  "generated_at": "2026-12-30T11:28:57Z",
   "repository": "https://github.com/wzaidev/wzai-official-extras",
   "plugins": [
     {
@@ -27,8 +27,28 @@
       "platforms": {
         "windows-amd64": {
           "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.2.0/official-extras-windows-amd64.dll",
-          "sha256": "63889980c46a44e63ae1c799242a450f565cc3761686d170babcf063cbaeb0c7",
-          "size": 18916864
+          "sha256": "c73184080ae7483fc51b8077bd4afa238f0e059e675d17fb2fc071b4fdb2eb8d",
+          "size": 18933760
+        },
+        "linux-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.2.0/official-extras-linux-amd64.so",
+          "sha256": "adbb6f49b6c2ec1f418a63297b7d29023aec81be22d24d1372f45fb98eb7969b",
+          "size": 20971344
+        },
+        "linux-arm64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.2.0/official-extras-linux-arm64.so",
+          "sha256": "4a5016abe5a620547f11de4226fda14c2443c2047270b854def6e8a8ab267726",
+          "size": 19214824
+        },
+        "linux-musl-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.2.0/official-extras-linux-musl-amd64.so",
+          "sha256": "e3920e4ca06cbdc9318ae1713461632997308044a9bfb4afe93a6cd5173811dd",
+          "size": 20971104
+        },
+        "linux-musl-arm64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.2.0/official-extras-linux-musl-arm64.so",
+          "sha256": "afd739959a3a2cb2e22c3e94d1bdd6c8fd93a72f7886065926ef4dbd458eb4e3",
+          "size": 19214016
         }
       }
     },
@@ -59,8 +79,28 @@
       "platforms": {
         "windows-amd64": {
           "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.2.0/yenai-windows-amd64.dll",
-          "sha256": "ec630f4f257ce596f7879b5d09183bc153c2a669c77241dc301afe37b2a6a942",
-          "size": 24275456
+          "sha256": "f703f169d470fbf1bd9cea18ce73143f73fd17b73f014a0a9d450f07788df216",
+          "size": 24293888
+        },
+        "linux-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.2.0/yenai-linux-amd64.so",
+          "sha256": "c4ef95e5eaa2798808f5315312064ebec57be287544345e53991141bed569f53",
+          "size": 25194712
+        },
+        "linux-arm64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.2.0/yenai-linux-arm64.so",
+          "sha256": "7f6775dc09af04921eaf6ec6a9686cde11346dbf866e28a49ba7b8fe5a6080e6",
+          "size": 24396104
+        },
+        "linux-musl-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.2.0/yenai-linux-musl-amd64.so",
+          "sha256": "7bd4646000f854e2e760c3c67c1eb987e55f3dd81ecd6dcd85d6160975daaad5",
+          "size": 25193792
+        },
+        "linux-musl-arm64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.2.0/yenai-linux-musl-arm64.so",
+          "sha256": "836fefa13c05ab1c533898fe413f1964cc51da00b613ba1f1d5fdb5af982e27a",
+          "size": 24395136
         }
       },
       "author": "wzaidev"
