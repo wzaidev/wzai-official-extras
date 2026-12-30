@@ -1,0 +1,75 @@
+:root {
+    // 中心百分比文字颜色
+    --text-color: #514f4f;
+    // 圆环容器的宽度和高度
+    --w: 110px;
+    // 外圆与内圆之间的间距
+    --gap: 8px;
+    // SVG 进度线的粗细
+    --stroke: 14px;
+    // 内层圆面的直径
+    --inner: calc(var(--w) - var(--gap));
+    // SVG 进度圆的直径
+    --circle: calc(var(--inner) - var(--stroke));
+}
+
+// 硬件与磁盘使用率环形图
+.mainHardware,
+.HardDisk_li .left {
+    width: 100%;
+    display: flex;
+    justify-content: space-around;
+
+    .container-box {
+        width: var(--w);
+        height: var(--w);
+        position: relative;
+    }
+
+    .container-box::after {
+        content: attr(data-num);
+        position: absolute;
+        font-size: 20px;
+        left: 50%;
+        top: 50%;
+        transform: translate(-50%, -50%);
+        color: var(--text-color);
+        font-weight: 700;
+    }
+
+    // 使用 SVG 绘制动态进度
+    .container-box>svg {
+        width: 100%;
+        height: 100%;
+        position: absolute;
+        left: 0;
+        top: 0;
+        z-index: 1;
+        transform: rotate(-90deg);
+    }
+
+    .container-box>svg circle {
+        cy: calc(var(--circle) / 2);
+        cx: calc(var(--circle) / 2);
+        r: calc(var(--circle) / 2);
+        fill: none;
+        stroke-linecap: round;
+        position: absolute;
+        // 容器半宽，用于居中 SVG 圆
+        --z: calc(var(--w) / 2);
+        // SVG 进度圆的半径
+        --c: calc(var(--circle) / 2);
+        transform: translate(calc(var(--z) - var(--c)),
+                calc(var(--z) - var(--c)));
+        stroke-dasharray: calc(3.14 * var(--circle));
+        stroke-dashoffset: calc(3.14 * var(--circle));
+        stroke-width: var(--stroke);
+    }
+
+}
+
+.mainHardware .li {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+}

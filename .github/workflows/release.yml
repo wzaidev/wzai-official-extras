@@ -95,6 +95,7 @@ jobs:
             export CC=aarch64-linux-gnu-gcc
           fi
           python3 scripts/build-bundle.py --platform "${{ matrix.platform }}" --out-dir dist --require-any
+          python3 scripts/build-plugins.py --platform "${{ matrix.platform }}" --out-dir dist --require-any
 
       - name: Build bundle (Alpine/musl Linux in container)
         if: startsWith(matrix.platform, 'linux-musl-')
@@ -109,7 +110,7 @@ jobs:
             -e CGO_ENABLED=1 \
             -e TARGET_PLATFORM="$TARGET_PLATFORM" \
             golang:1.27-alpine sh -c \
-            'apk add --no-cache build-base python3 && python3 scripts/build-bundle.py --platform "$TARGET_PLATFORM" --out-dir dist --require-any'
+            'apk add --no-cache build-base python3 && python3 scripts/build-bundle.py --platform "$TARGET_PLATFORM" --out-dir dist --require-any && python3 scripts/build-plugins.py --platform "$TARGET_PLATFORM" --out-dir dist --require-any'
 
       - name: Build bundle (Windows)
         if: matrix.platform == 'windows-amd64'
@@ -118,6 +119,7 @@ jobs:
           set -euo pipefail
           export PATH="/mingw64/bin:$PATH"
           python scripts/build-bundle.py --platform windows-amd64 --out-dir dist --require-any
+          python scripts/build-plugins.py --platform windows-amd64 --out-dir dist --require-any
 
       - name: Build bundle (macOS) and verify architecture
         if: startsWith(matrix.platform, 'darwin-')
@@ -128,6 +130,7 @@ jobs:
           set -euo pipefail
           platform="${{ matrix.platform }}"
           python3 scripts/build-bundle.py --platform "$platform" --out-dir dist --require-any
+          python3 scripts/build-plugins.py --platform "$platform" --out-dir dist --require-any
           shopt -s nullglob
           libs=(dist/*/"$platform"/*.dylib)
           if (( ${#libs[@]} == 0 )); then
@@ -190,7 +193,8 @@ jobs:
           version = tag[1:] if tag.startswith("v") else tag
           problems = []
           count = 0
-          for pj in sorted(pathlib.Path("adapters").glob("*/plugin.json")):
+          meta_files = sorted(pathlib.Path("adapters").glob("*/plugin.json")) + sorted(pathlib.Path("plugins").glob("*/plugin.json"))
+          for pj in meta_files:
               if pj.parent.name.startswith(("_", ".")):
                   continue
               meta = json.loads(pj.read_text(encoding="utf-8-sig"))
@@ -200,7 +204,7 @@ jobs:
                       f"{pj}: version {meta.get('version')!r} != tag version {version!r}"
                   )
           if count == 0:
-              problems.append("no adapters/*/plugin.json found")
+              problems.append("no adapters/plugins plugin.json found")
           if problems:
               for problem in problems:
                   print(f"::error::{problem}")

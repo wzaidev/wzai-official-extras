@@ -2,7 +2,7 @@
   "id": "lark",
   "name": "Feishu / Lark Bot (Webhook)",
   "description": "Feishu/Lark bot adapter using webhook event callbacks (verification token, AES-256-CBC encrypt_key decryption and request signature check) and the open platform REST API, ported from AstrBot lark.",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "kind": "adapter",
   "license": "AGPL-3.0-or-later",
   "author": "wzaidev",

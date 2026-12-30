@@ -2,7 +2,7 @@
   "id": "official-extras",
   "name": "Official Extras Adapter Bundle",
   "description": "All 19 official wzai external adapters in one shared library: Telegram, Discord, Slack, Mattermost, Misskey, KOOK, Satori, LINE, WebChat, aiocqhttp/OneBot v11, QQ Official (WebSocket + Webhook), DingTalk, Lark/Feishu, WeCom, WeCom AI Bot, Weixin OC, Weixin Official Account and gooq. Each adapter is still configured, permission-approved and started independently.",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "kind": "bundle",
   "license": "AGPL-3.0-only",
   "permissions": [

@@ -1,13 +1,13 @@
 {
   "schema": 1,
-  "generated_at": "2026-12-29T05:33:46Z",
+  "generated_at": "2026-12-30T10:53:56Z",
   "repository": "https://github.com/wzaidev/wzai-official-extras",
   "plugins": [
     {
       "id": "official-extras",
       "name": "Official Extras Adapter Bundle",
       "description": "All 19 official wzai external adapters in one shared library: Telegram, Discord, Slack, Mattermost, Misskey, KOOK, Satori, LINE, WebChat, aiocqhttp/OneBot v11, QQ Official (WebSocket + Webhook), DingTalk, Lark/Feishu, WeCom, WeCom AI Bot, Weixin OC, Weixin Official Account and gooq. Each adapter is still configured, permission-approved and started independently.",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "kind": "bundle",
       "license": "AGPL-3.0-only",
       "permissions": [
@@ -26,41 +26,44 @@
       "homepage": "https://github.com/wzaidev/wzai-official-extras",
       "platforms": {
         "windows-amd64": {
-          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.1.0/official-extras-windows-amd64.dll",
-          "sha256": "02dbb889363691b8abd4bc26a695ae66b75445033fd42ec486606737d9b04e44",
-          "size": 18933760
-        },
-        "linux-amd64": {
-          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.1.0/official-extras-linux-amd64.so",
-          "sha256": "c5c1a9c34c5fa27e5be5673d7770daa34a12562eada25241912e2bae0458e7b9",
-          "size": 20971344
-        },
-        "linux-arm64": {
-          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.1.0/official-extras-linux-arm64.so",
-          "sha256": "3de23d7cb68a8f9f27dd4503619089820af6970ee6f32877aa321a1f82be3e09",
-          "size": 19214824
-        },
-        "linux-musl-amd64": {
-          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.1.0/official-extras-linux-musl-amd64.so",
-          "sha256": "ac88285f6e4e2c87522f687d310a942c7277ffbd4f7d4200d601d5b95a1488ef",
-          "size": 20971104
-        },
-        "linux-musl-arm64": {
-          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.1.0/official-extras-linux-musl-arm64.so",
-          "sha256": "16f5d822b5fa347a72148b90d78412e5e6b7fec821327595a724b79ce669ead0",
-          "size": 19214016
-        },
-        "darwin-amd64": {
-          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.1.0/official-extras-darwin-amd64.dylib",
-          "sha256": "35bf612d4aa39daaa9a15c2ed6b0128aa0bd363ff5485b7b2c4c3f506d04486b",
-          "size": 18538680
-        },
-        "darwin-arm64": {
-          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.1.0/official-extras-darwin-arm64.dylib",
-          "sha256": "5862248550edd4fe863f743e332e5413dcc18a8228e757b17a1df255dfd99fae",
-          "size": 16928018
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.2.0/official-extras-windows-amd64.dll",
+          "sha256": "63889980c46a44e63ae1c799242a450f565cc3761686d170babcf063cbaeb0c7",
+          "size": 18916864
         }
       }
+    },
+    {
+      "id": "yenai",
+      "name": "yenai",
+      "description": "Yenai assistant, group admin and status panel (ported from yenai-plugin v2)",
+      "version": "1.2.0",
+      "kind": "plugin",
+      "license": "GPL-3.0-only",
+      "permissions": [
+        "events",
+        "send_message",
+        "log",
+        "service",
+        "network",
+        "filesystem"
+      ],
+      "tags": [
+        "yenai",
+        "status",
+        "monitor",
+        "assistant",
+        "group-admin",
+        "port"
+      ],
+      "homepage": "https://github.com/wzaidev/wzai-official-extras",
+      "platforms": {
+        "windows-amd64": {
+          "url": "https://github.com/wzaidev/wzai-official-extras/releases/download/v1.2.0/yenai-windows-amd64.dll",
+          "sha256": "ec630f4f257ce596f7879b5d09183bc153c2a669c77241dc301afe37b2a6a942",
+          "size": 24275456
+        }
+      },
+      "author": "wzaidev"
     }
   ]
 }

@@ -2,7 +2,7 @@
   "id": "kook",
   "name": "KOOK",
   "description": "KOOK OpenAPI + Gateway WebSocket adapter: receives channel/direct messages over the KOOK gateway and sends messages through the KOOK REST API. Ported from AstrBot kook.",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "kind": "adapter",
   "license": "AGPL-3.0-or-later",
   "author": "wzaidev",

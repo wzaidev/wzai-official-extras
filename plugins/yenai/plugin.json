@@ -1,0 +1,30 @@
+{
+  "id": "yenai",
+  "name": "yenai",
+  "description": "Yenai assistant, group admin and status panel (ported from yenai-plugin v2)",
+  "version": "1.2.0",
+  "kind": "plugin",
+  "license": "GPL-3.0-only",
+  "permissions": [
+    "events",
+    "send_message",
+    "log",
+    "service",
+    "network",
+    "filesystem"
+  ],
+  "tags": [
+    "yenai",
+    "status",
+    "monitor",
+    "assistant",
+    "group-admin",
+    "port"
+  ],
+  "homepage": "https://github.com/wzaidev/wzai-official-extras",
+  "author": "wzaidev",
+  "build": {
+    "package": ".",
+    "binary": "yenai"
+  }
+}

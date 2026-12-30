@@ -76,6 +76,29 @@ def iter_adapter_dirs(adapters_dir, include_template: bool = False, warn_orphans
     return out
 
 
+
+
+def iter_plugin_dirs(plugins_dir, warn_orphans: bool = True):
+    """Return plugin directories under plugins/ that contain plugin.json."""
+    root = Path(plugins_dir)
+    if not root.is_dir():
+        return []
+    out = []
+    for child in sorted(root.iterdir(), key=lambda p: p.name):
+        if not child.is_dir():
+            continue
+        if child.name.startswith((".", "_")):
+            continue
+        if not (child / "plugin.json").is_file():
+            if warn_orphans and (child / "go.mod").is_file():
+                print(
+                    f"warning: {child} has go.mod but no plugin.json; skipped",
+                    file=sys.stderr,
+                )
+            continue
+        out.append(child)
+    return out
+
 def _string_list(raw, field: str, path: Path, *, lower: bool = False, validate=None):
     if raw is None:
         return []
@@ -146,7 +169,7 @@ def load_metadata(adapter_dir, repository: str = DEFAULT_REPOSITORY) -> dict:
     homepage = text("homepage")
     homepage_explicit = bool(homepage)
     if not homepage:
-        homepage = f"{repository.rstrip('/')}/tree/main/adapters/{adapter_dir.name}"
+        homepage = f"{repository.rstrip('/')}/tree/main/{adapter_dir.parent.name}/{adapter_dir.name}"
     repo = text("repo") or None
     description = text("description")
     author = text("author")

@@ -135,6 +135,12 @@ jobs:
       - name: Build all-in-one bundle (linux-amd64 smoke)
         run: python3 scripts/build-bundle.py --platform linux-amd64 --out-dir /tmp/wzai-bundle-dist --require-any
 
+      - name: Build yenai external plugin (smoke, linux-amd64)
+        run: |
+          set -euo pipefail
+          (cd plugins/yenai && CGO_ENABLED=1 go test ./...)
+          python3 scripts/build-plugins.py --platform linux-amd64 --out-dir /tmp/wzai-plugin-dist --require-any
+
       - name: Generate index from built artifacts
         run: python3 scripts/build-index.py --dist-dir dist --output /tmp/index.json
 

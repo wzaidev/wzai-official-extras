@@ -2,7 +2,7 @@
   "id": "misskey",
   "name": "Misskey Adapter",
   "description": "Misskey adapter ported from AstrBot (REST + streaming with notification replay, renote/quote, CW/sensitive, polls, chat reply/typing, file send).",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "kind": "adapter",
   "license": "AGPL-3.0-or-later",
   "permissions": [

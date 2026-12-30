@@ -1,0 +1,537 @@
+{{define "status"}}<!DOCTYPE html>
+<html lang="zh-cn">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width">
+  <link rel="shortcut icon" href="#" />
+  <style>{{.CommonCSS}}</style>
+  <style>{{.IndexCSS}}</style>
+  <style>{{.BackdropCSS}}</style>
+  <title>yenai-plugin</title>
+</head>
+
+<body class="elem-hydro default-mode">
+  <div class="container" id="container">
+    <script>
+      var chartData = {{.ChartDataJS}};
+      var Config = {{.ConfigJS}};
+      var _res_path = "";
+    </script>
+    <script>{{.EChartsJS}}</script>
+    {{range .BotStatusList}}
+    <div class="box">
+      <div class="botInfo">
+        <div class="avatar-box">
+          <div class="avatar">
+            <img src="{{.AvatarPath}}">
+          </div>
+          <div class="onlineStatus">
+            <img src="{{icon (printf "bot-online-status/%d.png" .Status)}}">
+          </div>
+        </div>
+        <div class="header">
+          <h1>
+            <div class="name">{{.Nickname}}</div>
+          </h1>
+          <div class="bot-meta">
+            <div class="meta-item botVersion">
+              <div class="meta-heading">
+                <img src="{{icon "bot.svg"}}">
+                <span>协议</span>
+              </div>
+              <div class="meta-value">{{.BotVersion}}</div>
+            </div>
+            {{if .Platform}}
+            <div class="meta-item platform">
+              <div class="meta-heading">
+                <img src="{{icon "platform.svg"}}">
+                <span>平台</span>
+              </div>
+              <div class="meta-value">{{.Platform}}</div>
+            </div>
+            <div class="meta-item botrunTime">
+              <div class="meta-heading">
+                <img src="{{icon "bot-runtime.svg"}}">
+                <span>Bot运行时间</span>
+              </div>
+              <div class="meta-value">{{.BotRunTime}}</div>
+            </div>
+            {{end}}
+          </div>
+          <div class="bot-stats">
+            <div class="stat-group">
+              <div class="stat-group-title">联系人</div>
+              <div class="stat-items">
+                {{range .CountContacts}}{{if .Value}}
+                <div class="stat-item">
+                  <img src="{{icon (printf "%s.svg" .Icon)}}">
+                  <span class="stat-value">{{.Value}}</span>
+                </div>
+                {{end}}{{end}}
+              </div>
+            </div>
+            <div class="stat-group">
+              <div class="stat-group-title">消息统计</div>
+              <div class="stat-items">
+                {{range .MessageCount}}{{if .Value}}
+                <div class="stat-item">
+                  <img src="{{icon (printf "%s.svg" .Icon)}}">
+                  <span class="stat-value">{{.Value}}</span>
+                </div>
+                {{end}}{{end}}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    {{end}}
+    <div class="box clear-style" data-boxInfo="系统信息">
+      <div>
+        <div class="sysTitle">
+          <img src="{{icon "system.svg"}}" class="icon">
+          系统
+          </img>
+        </div>
+        <div class="sysData">
+          <div class="main">{{.OtherInfo.OSInfo.Main}}</div>
+          <div class="secondary">{{.OtherInfo.OSInfo.Secondary}}</div>
+        </div>
+      </div>
+      <div>
+        <div class="sysTitle">
+          <img src="{{icon "hostname.svg"}}" class="icon">
+          主机名
+          </img>
+        </div>
+        <div class="sysData">
+          <div class="main">{{.OtherInfo.Hostname.Main}}</div>
+        </div>
+      </div>
+      <div>
+        <div class="sysTitle">
+          <img src="{{icon "time.svg"}}" class="icon">
+          运行时间
+          </img>
+        </div>
+        <div class="sysData">
+          <div class="main">{{.OtherInfo.SysTime.Main}}</div>
+          <div class="secondary">启动于 {{.OtherInfo.SysTime.Secondary}}</div>
+        </div>
+      </div>
+      <div>
+        <div class="sysTitle">
+          <img src="{{icon "plugin.svg"}}" class="icon">
+          插件数
+          </img>
+        </div>
+        <div class="sysData">
+          <div class="main">{{.OtherInfo.PluginNum.Main}}</div>
+          <div class="secondary">{{.OtherInfo.PluginNum.Secondary}}</div>
+        </div>
+      </div>
+    </div>
+    <div class="box clear-style" data-boxInfo="主硬件">
+      <ul class="mainHardware">
+        {{range .VisualData}}
+        <li class="li">
+          <div class="resource-heading">
+            {{if eq .Title "CPU"}}
+            <img class="resource-icon" src="{{icon "cpu.svg"}}" alt="">
+            {{else if eq .Title "GPU"}}
+            <img class="resource-icon" src="{{icon "gpu.svg"}}" alt="">
+            {{else if eq .Title "RAM"}}
+            <img class="resource-icon" src="{{icon "ram.svg"}}" alt="">
+            {{else if eq .Title "SWAP"}}
+            <img class="resource-icon" src="{{icon "swap.svg"}}" alt="">
+            {{else}}
+            <img class="resource-icon" src="{{icon "other.svg"}}" alt="">
+            {{end}}
+            <span>{{.Title}}</span>
+          </div>
+          <div class="container-box" data-num="{{.Inner}}" id="box">
+            <svg>
+              <circle id="circle" stroke="{{.Percentage.Color}}"
+                style="stroke-dashoffset:{{.Percentage.Per}}"></circle>
+            </svg>
+          </div>
+          <article class="resource-meta">
+            {{range .Info}}{{if .Value}}
+            <div class="resource-info-item">
+              <div class="resource-info-label">
+                <img class="resource-info-icon" src="{{icon .Icon}}" alt="">
+                <span>{{.Title}}</span>
+              </div>
+              {{if and .Used .Total}}
+              <div class="resource-info-value resource-usage">
+                <span class="used">{{.Used}}</span>
+                <span class="separator">/</span>
+                <span class="total">{{.Total}}</span>
+              </div>
+              {{else}}
+              <div class="resource-info-value">{{.Value}}</div>
+              {{end}}
+            </div>
+            {{end}}{{end}}
+          </article>
+        </li>
+        {{end}}
+      </ul>
+    </div>
+
+    {{if .Disks.DisksSize}}
+    <div class="box memory" data-boxInfo="磁盘">
+      <div class="title">
+        <img src="{{icon "disk.svg"}}" class="icon">
+        磁盘使用
+        </img>
+      </div>
+      <ul>
+        {{range .Disks.DisksSize}}
+        <li class="HardDisk_li">
+          <div class="left">
+            <div class="container-box" data-num="{{.Use}}%" id="box">
+              <svg>
+                <circle id="circle" stroke="{{.Color}}" style="stroke-dashoffset:{{.Per}}">
+                </circle>
+              </svg>
+            </div>
+          </div>
+          <div class="right">
+            <div class="fs">
+              <div class="name">{{.Mount}}</div>
+              <div class="size">
+                <span class="used">{{.Used}}</span>
+                <span class="separator">/</span>
+                <span class="total">{{.Size}}</span>
+              </div>
+            </div>
+            <div class="progress">
+              <div class="bar" style="{{.BarStyle}}"></div>
+            </div>
+            <div class="fsInfo">
+              <div class="fsInfo-item">
+                <div class="icon" style="{{.DotStyle}}"></div>
+                <span class="fsInfo-label">已使用</span>
+                <span class="fsInfo-value">{{.Used}}</span>
+              </div>
+              <div class="fsInfo-item">
+                <div class="icon" style="background: #8E8691;"></div>
+                <span class="fsInfo-label">未使用</span>
+                <span class="fsInfo-value">{{.Available}}</span>
+              </div>
+              <div class="fsInfo-item">
+                <span class="fsInfo-label">文件系统</span>
+                <span class="fsInfo-value">{{.Type}}</span>
+              </div>
+            </div>
+          </div>
+        </li>
+        {{end}}
+      </ul>
+      {{if .Disks.DisksIo}}
+      <div class="disk-io">
+        <div class="disk-io-heading">
+          <span class="disk-name">Disk IO</span>
+          <span class="disk-io-label">读写速率</span>
+        </div>
+        <div class="disk-io-metrics">
+          <div class="disk-io-metric">
+            <span class="metric-label">读取</span>
+            <div class="metric-value"><span>{{.Disks.DisksIo.Read}}</span><span class="metric-unit">/s</span></div>
+          </div>
+          <div class="disk-io-metric">
+            <span class="metric-label">写入</span>
+            <div class="metric-value"><span>{{.Disks.DisksIo.Write}}</span><span class="metric-unit">/s</span></div>
+          </div>
+          {{if .Disks.DisksIo.Total}}
+          <div class="disk-io-metric">
+            <span class="metric-label">总计</span>
+            <div class="metric-value"><span>{{.Disks.DisksIo.Total}}</span><span class="metric-unit">/s</span></div>
+          </div>
+          {{end}}
+        </div>
+      </div>
+      {{end}}
+    </div>
+    {{end}}
+
+    <script>{{.StyleJS}}</script>
+
+    {{if or .Network.Speed .Network.PSTest}}
+    <div class="box" data-boxInfo="网络">
+      {{if .Network.Speed}}
+      <div class="networkInfo">
+        <div class="title">
+          <img src="{{icon "network.svg"}}" class="icon">
+          网络状态
+          {{if .Network.Speed.Iface}}
+          <span class="iface-note">监控网卡：<strong>{{.Network.Speed.Iface}}</strong></span>
+          {{end}}
+        </div>
+        {{if .HasChart}}
+        <div class="chartBox">
+          <div class="chart-heading">
+            <span class="chart-title">流量趋势</span>
+            <div class="chart-meta">
+              <span class="chart-range" id="chartRange">采样范围</span>
+              <span class="chart-unit" id="chartUnit">单位：B/s</span>
+            </div>
+          </div>
+          <div id="Chart" style="height: 250px"></div>
+          <script>{{.ChartJS}}</script>
+        </div>
+        {{end}}
+        <div class="data">
+          <div class="upload">
+            <div class="icon">
+              <img src="{{icon "upload.svg"}}">
+            </div>
+            <div class="info">
+              <p class="text">上传速度</p>
+              <p class="networkData">{{.Network.Speed.Speed.Upload.Size}}<span
+                  class="unit">{{.Network.Speed.Speed.Upload.Suffix}}/s</span>
+              </p>
+            </div>
+          </div>
+          <div class="download">
+            <div class="icon">
+              <img src="{{icon "download.svg"}}">
+            </div>
+            <div class="info">
+              <p class="text">下载速度</p>
+              <p class="networkData">{{.Network.Speed.Speed.Download.Size}}<span
+                  class="unit">{{.Network.Speed.Speed.Download.Suffix}}/s</span></p>
+            </div>
+          </div>
+          {{if .Network.Speed.Traffic}}
+          <div class="uploadVolume">
+            <div class="icon">
+              <img src="{{icon "upload-traffic.svg"}}">
+            </div>
+            <div class="info">
+              <p class="text">上传量</p>
+              <p class="networkData">{{.Network.Speed.Traffic.Upload.Size}}
+                <span class="unit">{{.Network.Speed.Traffic.Upload.Suffix}}</span>
+              </p>
+            </div>
+          </div>
+          <div class="downloadVolume">
+            <div class="icon">
+              <img src="{{icon "download-traffic.svg"}}">
+            </div>
+            <div class="info">
+              <p class="text">下载量</p>
+              <p class="networkData">{{.Network.Speed.Traffic.Download.Size}}
+                <span class="unit">{{.Network.Speed.Traffic.Download.Suffix}}</span>
+              </p>
+            </div>
+          </div>
+          {{end}}
+        </div>
+      </div>
+      {{end}}{{if .Network.PSTest}}
+      <div class="psTest">
+        <div class="title">
+          <img src="{{icon "network-test.svg"}}" class="icon">
+          网站测试
+          </img>
+        </div>
+        <div class="data">
+          <div class="site-header">
+            <div class="site-name">检测目标</div>
+            <div class="site-status">状态码</div>
+            <div class="site-delay">响应耗时</div>
+          </div>
+          {{range .Network.PSTest}}
+          <div class="site-row">
+            <div class="site-name">{{.Name}}</div>
+            <div class="site-status">
+              <span class="result-badge status-badge">{{.Status}}</span>
+            </div>
+            <div class="site-delay">
+              <span class="result-badge latency-badge">{{.Delay}}</span>
+            </div>
+          </div>
+          {{end}}
+        </div>
+      </div>
+      {{end}}
+    </div>
+    {{end}}
+
+    {{if .Redis}}
+    <div class="box" data-boxInfo="redis">
+      <div class="title">
+        <img src="{{icon "redis.svg"}}" alt="Redis" class="icon">
+        Redis 服务器
+        </img>
+      </div>
+      <div class="data">
+        <div class="info">
+          <div class="state-row">
+            <span class="section-label">运行状态</span>
+            <span class="runState">运行中</span>
+          </div>
+          <div class="meta-row">
+            <span class="meta-label">版本</span>
+            <strong class="meta-value">{{.Redis.RedisVersion}}</strong>
+          </div>
+          <div class="runtime">
+            <span class="meta-label">运行时间</span>
+            <strong class="meta-value">{{.Redis.Uptime}}</strong>
+          </div>
+        </div>
+        <div class="redisMemory">
+          <div class="memory-heading">
+            <span class="section-label">内存使用</span>
+            <span class="memory-usage">
+              {{if .Redis.Maxmemory}}限额占用{{else}}物理占用{{end}} {{.Redis.MemoryUsage}}
+            </span>
+          </div>
+          <div class="memDataNum">{{.Redis.UsedMemoryHuman}}</div>
+          <div class="progressBar">
+            <div class="progress" style="width: {{.Redis.MemoryUsage}};"></div>
+          </div>
+          <div class="memory-meta">
+            {{if .Redis.Maxmemory}}
+            <div class="memory-stat">
+              <span>内存上限</span>
+              <strong>{{.Redis.Maxmemory}}</strong>
+            </div>
+            {{end}}
+            <div class="memory-stat">
+              <span>历史峰值</span>
+              <strong>{{.Redis.UsedMemoryPeakHuman}}</strong>
+            </div>
+          </div>
+        </div>
+        <div class="connected">
+          <div class="section-label">当前连接</div>
+          <div class="connectedNum">{{.Redis.ConnectedClients}}</div>
+          <div class="connection-meta">
+            <div class="connection-detail">
+              <span>累计处理命令</span>
+              <strong>{{.Redis.TotalCommands}}</strong>
+            </div>
+            <div class="connection-detail blocked">
+              <span>阻塞连接</span>
+              <strong>{{.Redis.BlockedClients}}</strong>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="keyspace">
+        <div class="title">
+          <img src="{{icon "statistics.svg"}}" class="icon">
+          键值统计
+        </div>
+        <div class="data">
+          <div class="row header-row">
+            <div class="cell">DB</div>
+            <div class="cell">Keys</div>
+            <div class="cell">Expires</div>
+            <div class="cell">Avg ttl</div>
+          </div>
+          {{range .Redis.Keyspace}}
+          <div class="row">
+            <div class="cell">{{.DB}}</div>
+            <div class="cell">{{.Keys}}</div>
+            <div class="cell">{{.Expires}}</div>
+            <div class="cell">{{.AvgTTL}}</div>
+          </div>
+          {{end}}
+        </div>
+      </div>
+    </div>
+    {{end}}
+
+    {{if .ProcessLoad}}
+    <div class="box" data-boxInfo="进程负载">
+      <div class="info">
+        <div class="title">
+          <img src="{{icon "process-info.svg"}}" class="icon">
+          进程信息
+        </div>
+        <div class="list">
+          <div class="stat total">
+            <span class="stat-label">全部</span>
+            <span class="stat-value">{{.ProcessLoad.All}}</span>
+          </div>
+          <div class="stat running">
+            <span class="stat-label">运行中</span>
+            <span class="stat-value">{{.ProcessLoad.Running}}</span>
+          </div>
+          <div class="stat blocked">
+            <span class="stat-label">阻塞</span>
+            <span class="stat-value">{{.ProcessLoad.Blocked}}</span>
+          </div>
+          <div class="stat sleeping">
+            <span class="stat-label">休眠</span>
+            <span class="stat-value">{{.ProcessLoad.Sleeping}}</span>
+          </div>
+          <div class="stat unknown">
+            <span class="stat-label">未知</span>
+            <span class="stat-value">{{.ProcessLoad.Unknown}}</span>
+          </div>
+        </div>
+      </div>
+      <div class="process">
+        <div class="title">
+          <img src="{{icon "process-list.svg"}}" class="icon">
+          进程列表
+        </div>
+        <div class="form">
+          <div class="row header-row">
+            <div class="cell">Name</div>
+            <div class="cell">Pid</div>
+            <div class="cell" data-sort="{{if eq .ProcessLoad.Order "cpu"}}true{{else}}false{{end}}">CPU
+            </div>
+            <div class="cell" data-sort="{{if eq .ProcessLoad.Order "mem"}}true{{else}}false{{end}}">MEM
+            </div>
+          </div>
+          {{range .ProcessLoad.List}}
+          {{if .IsHR}}
+          <hr style="margin: 5px 0" />
+          {{else}}
+          <div class="row" data-state="{{.State}}">
+            <div class="cell">{{.Name}}</div>
+            <div class="cell">{{if .PID}}{{.PID}}{{else}}—{{end}}</div>
+            <div class="cell">{{.CPU}}</div>
+            <div class="cell">{{.Mem}}</div>
+          </div>
+          {{end}}
+          {{end}}
+        </div>
+      </div>
+
+    </div>
+    {{end}}
+
+    {{if .FastFetch}}
+    <div class='box fastFetch' data-boxInfo='FastFetch'>
+      <div class='title'>
+        <img src="{{icon "settings.svg"}}" class='icon'>系统信息
+      </div>
+      <div class='content'>
+        {{range .FastFetch}}
+        <div class='speed'>
+          <div class="speed-label">
+            {{if .Icon}}
+            <span class="icon" style="color:{{.Icon.Color}}">{{.Icon.Icon}}</span>
+            {{end}}
+            <span>{{.Key}}</span>
+          </div>
+          <div class="speed-value">{{.Value}}</div>
+        </div>
+        {{end}}
+      </div>
+    </div>
+    {{end}}
+
+    <div class="copyright">{{.Copyright}}</div>
+  </div>
+</body>
+
+</html>{{end}}

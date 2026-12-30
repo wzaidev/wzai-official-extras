@@ -2,7 +2,7 @@
   "id": "qqofficial",
   "name": "QQ Official (WebSocket Gateway)",
   "description": "QQ official bot adapter using the WebSocket Gateway for inbound events and the official REST API for outbound messages, ported from AstrBot qqofficial.",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "kind": "adapter",
   "license": "AGPL-3.0-or-later",
   "author": "wzaidev",

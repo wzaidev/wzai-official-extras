@@ -2,7 +2,7 @@
   "id": "slack",
   "name": "Slack Adapter",
   "description": "Slack adapter ported from AstrBot (Socket Mode and Events webhook, interactive/slash notices, blocks parsing, image/file upload and send).",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "kind": "adapter",
   "license": "AGPL-3.0-or-later",
   "permissions": [

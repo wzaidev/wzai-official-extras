@@ -2,7 +2,7 @@
   "id": "dingtalk",
   "name": "DingTalk Robot (Stream Mode)",
   "description": "DingTalk robot adapter using DingTalk Stream mode WebSocket for inbound bot messages and the robot REST API for outbound messages, ported from AstrBot dingtalk.",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "kind": "adapter",
   "license": "AGPL-3.0-or-later",
   "author": "wzaidev",

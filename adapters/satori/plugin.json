@@ -2,7 +2,7 @@
   "id": "satori",
   "name": "Satori",
   "description": "Satori protocol adapter: WebSocket event stream (IDENTIFY/READY/EVENT/PING) plus HTTP API (message.create, message.delete). Ported from AstrBot satori.",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "kind": "adapter",
   "license": "AGPL-3.0-or-later",
   "author": "wzaidev",

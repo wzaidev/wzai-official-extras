@@ -2,7 +2,7 @@
   "id": "aiocqhttp",
   "name": "OneBot v11 (aiocqhttp)",
   "description": "OneBot v11 adapter ported from AstrBot aiocqhttp: forward WebSocket, reverse WebSocket (X-Self-ID / access token) and HTTP event + API mode, compatible with the built-in onebotv11 config fields.",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "kind": "adapter",
   "license": "AGPL-3.0-or-later",
   "author": "wzaidev",

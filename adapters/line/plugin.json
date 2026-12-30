@@ -2,7 +2,7 @@
   "id": "line",
   "name": "LINE Messaging API",
   "description": "LINE Messaging API adapter: receives signed webhook events (HMAC-SHA256 X-Line-Signature) and sends replies/pushes through the LINE REST API. Ported from AstrBot line.",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "kind": "adapter",
   "license": "AGPL-3.0-or-later",
   "author": "wzaidev",

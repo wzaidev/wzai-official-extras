@@ -2,7 +2,7 @@
 
 wzai 官方外置插件 / 协议适配器仓库：以原生动态库（`.dll` / `.so` / `.dylib`）形式发布符合 wzai 插件 ABI（v1）的适配器与插件，并提供共享 SDK、模板、索引与构建/发布工具。
 
-**发布形态（v1.1.0+）**：Releases 与 `index.json` 只发布一个 **all-in-one bundle**（`official-extras-<platform>.<ext>`，id `official-extras`），把全部 19 个适配器合并进同一个动态库、共享一份 Go runtime —— 单平台从约 145MB（19 个独立库）降到约 19MB（约 -87%）。安装后宿主仍把每个适配器作为独立插件注册，各自拥有独立配置 schema、权限审批、启停与状态。单个适配器源码仍保持独立 Go module，可继续单独测试和按需构建。
+**发布形态（v1.1.0+）**：Releases 与 `index.json` 发布 **all-in-one adapters bundle**（`official-extras`）以及独立功能插件 `yenai`；前者（`official-extras-<platform>.<ext>`，id `official-extras`），把全部 19 个适配器合并进同一个动态库、共享一份 Go runtime —— 单平台从约 145MB（19 个独立库）降到约 19MB（约 -87%）。安装后宿主仍把每个适配器作为独立插件注册，各自拥有独立配置 schema、权限审批、启停与状态。单个适配器源码仍保持独立 Go module，可继续单独测试和按需构建。
 
 - 主仓库：[wzaidev/wzai](https://github.com/wzaidev/wzai)
 - 插件索引：[`index.json`](index.json)（schema 1）
@@ -58,6 +58,17 @@ wzai 官方外置插件 / 协议适配器仓库：以原生动态库（`.dll` / 
 | `gooq` | adapter | QQ PC 协议适配器（基于 [`github.com/wzaidev/gooq`](https://github.com/wzaidev/gooq)，独立 AGPL-3.0-only） | `adapter`, `log`, `events` | **AGPL-3.0-only** |
 
 各适配器 README 说明了从 AstrBot 对应源码移植的范围、未实现项与配置字段；`index.json` 由构建产物自动生成（`scripts/build-index.py`）。
+
+### 外置功能插件 `yenai`
+
+`plugins/yenai/` 是从 [Yenai-Plugin v2](https://github.com/yeyang52/yenai-plugin)（GPL-3.0）独立移植的功能插件（独立动态库 `yenai.<ext>`，与 `official-extras` 适配器 bundle 分开发布/安装）：
+
+- **状态面板完整移植**：`#状态` / `#椰奶状态` / `#状态pro` / `#状态debug`、`#椰奶监控`、`#原图`；保留 Bot 卡片、系统/CPU/RAM/SWAP/磁盘/Disk IO/网络图表/网站测试/进程/FastFetch/版权等全部板块与样式，由宿主机截图服务渲染成图片回复。
+- **助手**：头像/昵称/签名/状态/群名片/群头像/群名称/退群/删好友/好友群列表/撤回/发私聊/发群聊/发群列表/获取直链/取 face/OCR/查看头像/黑白名单/拉黑拉白等。
+- **群助手/群管**：禁言/解禁/全体禁言/踢人/设管理/头衔/禁言列表/清理解禁/不活跃排行/最近入群/发通知/定时禁言/加精/违禁词/入群验证/投票/白名单自动解禁/群公告/私聊群管等。
+- 通过宿主 `host.screenshot` / `host.api` / `host.runtimeInfo` 与 `plugin.poll` 异步桥工作，需要批准 `network`、`filesystem` 敏感权限。
+- 详细命令、配置（`external.yenai.config`）、支持范围/限制与 GPL-3.0 许可说明见 [`plugins/yenai/README.md`](plugins/yenai/README.md)。
+- 构建：`python scripts/build-plugins.py --platform windows-amd64 --out-dir dist`（其他平台同理，或 Release 资产 `yenai-<platform>.<ext>`）；安装到 `plugins_ext/yenai.<ext>` 后重启或在 `/control/plugins` 批准权限。
 
 ## 如何使用（在 wzai 中加载）
 

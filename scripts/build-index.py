@@ -64,6 +64,7 @@ def utc_now() -> str:
 
 def build_index(args) -> dict:
     adapters_dir = Path(args.adapters_dir)
+    plugins_dir = Path(args.plugins_dir)
     dist_dir = Path(args.dist_dir)
     release_dir = Path(args.release_dir) if args.release_dir else None
     if release_dir is not None:
@@ -71,7 +72,8 @@ def build_index(args) -> dict:
 
     plugins = []
     seen = {}
-    for adapter_dir in pc.iter_adapter_dirs(adapters_dir):
+    all_meta_dirs = list(pc.iter_adapter_dirs(adapters_dir)) + list(pc.iter_plugin_dirs(plugins_dir))
+    for adapter_dir in all_meta_dirs:
         meta = pc.load_metadata(adapter_dir, args.repository)
         pid = meta["id"]
         if pid in seen:
@@ -191,7 +193,9 @@ def validate_index(args) -> list[str]:
 
     adapters = {}
     adapter_dirs = {}
-    for adapter_dir in pc.iter_adapter_dirs(args.adapters_dir):
+    plugins_dir = Path(args.plugins_dir)
+    all_meta_dirs = list(pc.iter_adapter_dirs(args.adapters_dir)) + list(pc.iter_plugin_dirs(plugins_dir))
+    for adapter_dir in all_meta_dirs:
         meta = pc.load_metadata(adapter_dir, args.repository)
         pid = meta["id"]
         if pid in adapters:
@@ -233,7 +237,7 @@ def validate_index(args) -> list[str]:
         meta = adapters.get(pid)
         if meta is None:
             raise ValueError(
-                f"{where}: no adapters/*/plugin.json declares id {pid!r} "
+                f"{where}: no adapters/*/plugin.json or plugins/*/plugin.json declares id {pid!r} "
                 f"(run scripts/build-index.py to regenerate)"
             )
         for field, meta_value in (
@@ -328,6 +332,7 @@ def write_output(index: dict, args) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--adapters-dir", default="adapters", help="directory containing adapter folders (default: adapters)")
+    parser.add_argument("--plugins-dir", default="plugins", help="directory containing external plugin folders (default: plugins)")
     parser.add_argument("--dist-dir", default="dist", help="build output root (default: dist)")
     parser.add_argument("--output", default="index.json", help="index file to write/check (default: index.json)")
     parser.add_argument("--repository", default=pc.DEFAULT_REPOSITORY, help="repository URL recorded in the index")

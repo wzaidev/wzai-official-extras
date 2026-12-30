@@ -2,7 +2,7 @@
   "id": "telegram",
   "name": "Telegram Adapter",
   "description": "Telegram Bot API adapter ported from AstrBot (getUpdates polling or optional webhook server, callback queries, media metadata, text/at/image/document/voice/video send).",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "kind": "adapter",
   "license": "AGPL-3.0-or-later",
   "permissions": [

@@ -2,7 +2,7 @@
   "id": "qqofficial_webhook",
   "name": "QQ Official (Webhook)",
   "description": "QQ official bot adapter using HTTP webhook callbacks with Ed25519 signature verification/challenge response and the official REST API for outbound messages, ported from AstrBot qqofficial_webhook.",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "kind": "adapter",
   "license": "AGPL-3.0-or-later",
   "author": "wzaidev",

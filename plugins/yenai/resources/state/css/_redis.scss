@@ -1,0 +1,227 @@
+@use 'shared' as *;
+
+// Redis盒子
+.box[data-boxInfo="redis"] {
+    .title {
+        @include box-title;
+        margin-bottom: 10px;
+
+        .icon {
+            width: 18px;
+            height: 18px;
+            margin-right: 5px;
+        }
+    }
+
+    .data {
+        @extend %box-bag;
+        padding: 10px;
+        margin: 5px 10px;
+    }
+
+    >.data {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 0.8fr);
+        min-height: 170px;
+        margin-bottom: 10px;
+        font-size: 15px;
+        color: #232323;
+
+        >div {
+            min-width: 0;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-around;
+        }
+
+        .section-label {
+            color: #778398;
+            font-size: 12px;
+            font-weight: 400;
+        }
+
+        .info {
+            padding-right: 20px;
+
+            .state-row,
+            .meta-row,
+            .runtime {
+                display: flex;
+                justify-content: space-between;
+                align-items: center;
+                gap: 10px;
+            }
+
+            .runState {
+                display: inline-flex;
+                align-items: center;
+                gap: 6px;
+                color: #45BC83;
+                border-radius: 50px;
+                background: rgba(69, 188, 131, 0.1);
+                padding: 4px 9px;
+                font-size: 13px;
+                font-weight: 700;
+            }
+
+            .runState::before {
+                content: "";
+                width: 6px;
+                height: 6px;
+                border-radius: 50%;
+                background: currentColor;
+            }
+
+            .meta-label {
+                color: #778398;
+                font-size: 13px;
+            }
+
+            .meta-value {
+                min-width: 0;
+                font-size: 14px;
+                text-align: right;
+                overflow-wrap: anywhere;
+            }
+
+            .runtime {
+                border-top: #bcbcbcb9 1px solid;
+                padding-top: 10px;
+            }
+        }
+
+        .redisMemory {
+            padding: 0 20px;
+            border-left: #bcbcbcb9 1px solid;
+            border-right: #bcbcbcb9 1px solid;
+
+            .memory-heading {
+                display: flex;
+                align-items: baseline;
+                justify-content: space-between;
+                gap: 10px;
+            }
+
+            .memory-usage {
+                color: #778398;
+                font-size: 12px;
+                text-align: right;
+                white-space: nowrap;
+            }
+
+            .memDataNum {
+                color: #17191d;
+                font-size: 24px;
+                font-weight: 700;
+                line-height: 1.1;
+            }
+
+            .progressBar {
+                background: #E6E7EB;
+                height: 6px;
+                border-radius: 20px;
+                margin: 9px 0;
+                overflow: hidden;
+
+                .progress {
+                    background: #8E8691;
+                    height: 100%;
+                    border-radius: inherit;
+                    min-width: 2px;
+                }
+            }
+
+            .memory-meta {
+                display: flex;
+                align-items: flex-start;
+                flex-wrap: wrap;
+                gap: 8px 18px;
+            }
+
+            .memory-stat {
+                display: flex;
+                flex-direction: column;
+                gap: 3px;
+                font-size: 11px;
+
+                span {
+                    color: #778398;
+                }
+
+                strong {
+                    color: #434242;
+                    font-size: 12px;
+                }
+            }
+        }
+
+        .connected {
+            padding-left: 20px;
+            justify-content: space-between;
+
+            .connectedNum {
+                color: #17191d;
+                font-size: 32px;
+                font-weight: 800;
+                line-height: 1;
+            }
+
+            .connection-meta {
+                display: flex;
+                flex-direction: column;
+                gap: 8px;
+                padding-top: 10px;
+                border-top: #bcbcbcb9 1px solid;
+            }
+
+            .connection-detail {
+                display: flex;
+                justify-content: space-between;
+                align-items: center;
+                gap: 10px;
+                color: #778398;
+                font-size: 12px;
+
+                strong {
+                    min-width: 0;
+                    color: #434242;
+                    font-size: 14px;
+                    font-variant-numeric: tabular-nums;
+                    text-align: right;
+                    overflow-wrap: anywhere;
+                }
+
+                &.blocked strong {
+                    color: #c27b4f;
+                }
+            }
+        }
+    }
+
+    .keyspace {
+        margin-top: 10px;
+
+        .data {
+            display: flex;
+            flex-direction: column;
+            font-size: 12px;
+
+            .row {
+                display: flex;
+                flex: 1;
+            }
+
+            .header-row {
+                font-size: 13px;
+                color: #494d53;
+            }
+
+            .cell {
+                flex: 1;
+                padding: 5px;
+                text-align: left;
+            }
+        }
+    }
+
+}

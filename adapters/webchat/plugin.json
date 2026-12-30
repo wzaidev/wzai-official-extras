@@ -2,7 +2,7 @@
   "id": "webchat",
   "name": "WebChat",
   "description": "Standalone WebChat HTTP + WebSocket chat service adapter: accepts user messages from HTTP POST or WebSocket and broadcasts bot replies from adapter.send. Ported from AstrBot webchat.",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "kind": "adapter",
   "license": "AGPL-3.0-or-later",
   "author": "wzaidev",
