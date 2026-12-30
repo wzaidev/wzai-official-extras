@@ -38,10 +38,7 @@ jobs:
           # an Apple clang + universal macOS SDK. Go derives -arch from
           # GOARCH for both cgo compile and external linking, so the same
           # runner cross-builds darwin-arm64 and darwin-amd64 with CC=clang.
-          - platform: darwin-arm64
-            os: macos-15
-            cc: clang
-          - platform: darwin-amd64
+          - platform: darwin
             os: macos-15
             cc: clang
     steps:
@@ -122,34 +119,40 @@ jobs:
           python scripts/build-plugins.py --platform windows-amd64 --out-dir dist --require-any
 
       - name: Build bundle (macOS) and verify architecture
-        if: startsWith(matrix.platform, 'darwin-')
+        if: matrix.platform == 'darwin'
         shell: bash
         env:
           CC: ${{ matrix.cc }}
         run: |
           set -euo pipefail
-          platform="${{ matrix.platform }}"
-          python3 scripts/build-bundle.py --platform "$platform" --out-dir dist --require-any
-          python3 scripts/build-plugins.py --platform "$platform" --out-dir dist --require-any
-          shopt -s nullglob
-          libs=(dist/*/"$platform"/*.dylib)
-          if (( ${#libs[@]} == 0 )); then
-            echo "::error::no .dylib artifacts built for $platform"
-            exit 1
-          fi
-          case "$platform" in
-            darwin-arm64) want=arm64 ;;
-            darwin-amd64) want=x86_64 ;;
-            *) echo "::error::unexpected macOS platform $platform"; exit 1 ;;
-          esac
-          for lib in "${libs[@]}"; do
-            archs="$(lipo -archs "$lib" | tr -d '[:space:]')"
-            if [ "$archs" != "$want" ]; then
-              echo "::error::$lib has architecture(s) '$archs', expected '$want'"
+          # Build both Apple Silicon and Intel libraries in one job: using two
+          # separate matrix jobs made one of them sit in the scarce arm64
+          # runner queue. Go's cgo/linker derives -arch from GOARCH and the
+          # universal macOS SDK supports both targets from one runner.
+          for platform in darwin-arm64 darwin-amd64; do
+            python3 scripts/build-bundle.py --platform "$platform" --out-dir dist --require-any
+            python3 scripts/build-plugins.py --platform "$platform" --out-dir dist --require-any
+          done
+          for platform in darwin-arm64 darwin-amd64; do
+            shopt -s nullglob
+            libs=(dist/*/"$platform"/*.dylib)
+            if (( ${#libs[@]} == 0 )); then
+              echo "::error::no .dylib artifacts built for $platform"
               exit 1
             fi
+            case "$platform" in
+              darwin-arm64) want=arm64 ;;
+              darwin-amd64) want=x86_64 ;;
+            esac
+            for lib in "${libs[@]}"; do
+              archs="$(lipo -archs "$lib" | tr -d '[:space:]')"
+              if [ "$archs" != "$want" ]; then
+                echo "::error::$lib has architecture(s) '$archs', expected '$want'"
+                exit 1
+              fi
+            done
+            echo "verified ${#libs[@]} $platform dylib(s) are $want"
           done
-          echo "verified ${#libs[@]} $platform dylib(s) are $want"
 
       - name: Upload dist artifacts
         uses: actions/upload-artifact@v7
