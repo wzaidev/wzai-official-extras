@@ -3,7 +3,6 @@ package state
 import (
 	"fmt"
 	"math"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -336,12 +335,10 @@ func processNameMatches(name, want string) bool {
 		return true
 	}
 	base := name
-	if runtime.GOOS == "windows" {
-		base = strings.TrimSuffix(name, ".exe")
-		base = strings.TrimSuffix(base, ".EXE")
-		if strings.EqualFold(base, want) || strings.EqualFold(name, want+".exe") {
-			return true
-		}
+	base = strings.TrimSuffix(base, ".exe")
+	base = strings.TrimSuffix(base, ".EXE")
+	if strings.EqualFold(base, want) || strings.EqualFold(name, want+".exe") {
+		return true
 	}
 	return false
 }

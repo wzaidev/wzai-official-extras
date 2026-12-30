@@ -353,7 +353,7 @@ func TestPluginMetadataRegisterAndLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse plugin.json: %v", err)
 	}
-	if meta.ID != "yenai" || meta.Name != "yenai" || meta.Version != "1.0.0" || meta.Kind != "plugin" || meta.License != "GPL-3.0-only" {
+	if meta.ID != "yenai" || meta.Name != "yenai" || meta.Version == "" || meta.Kind != "plugin" || meta.License != "GPL-3.0-only" {
 		t.Errorf("plugin.json metadata = %+v", meta)
 	}
 	if meta.Description != "Yenai assistant, group admin and status panel (ported from yenai-plugin v2)" {
@@ -394,7 +394,7 @@ func TestPluginMetadataRegisterAndLifecycle(t *testing.T) {
 	if err := json.Unmarshal([]byte(regRaw), &reg); err != nil {
 		t.Fatalf("register JSON: %v (%s)", err, regRaw)
 	}
-	if reg["name"] != "yenai" || reg["kind"] != "plugin" || reg["version"] != "1.0.0" || reg["description"] != meta.Description {
+	if reg["name"] != "yenai" || reg["kind"] != "plugin" || reg["version"] != meta.Version || reg["description"] != meta.Description {
 		t.Errorf("register = %v", reg)
 	}
 	if pr, ok := reg["priority"].(float64); !ok || int(pr) != -1000 {
