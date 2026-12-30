@@ -34,13 +34,14 @@ jobs:
             docker_platform: linux/arm64
           - platform: windows-amd64
             os: windows-latest
-          # macOS: GitHub-hosted macos-15 standard runners are arm64 and ship
-          # an Apple clang + universal macOS SDK. Go derives -arch from
-          # GOARCH for both cgo compile and external linking, so the same
-          # runner cross-builds darwin-arm64 and darwin-amd64 with CC=clang.
-          - platform: darwin
-            os: macos-15
-            cc: clang
+          # macOS: hosted macOS runners are frequently queued for long periods
+          # on this account (jobs get cancelled before starting). darwin
+          # bundles are built locally with:
+          #   CC=clang python scripts/build-bundle.py --platform darwin-arm64 --out-dir dist
+          #   CC=clang python scripts/build-bundle.py --platform darwin-amd64 --out-dir dist
+          #   CC=clang python scripts/build-plugins.py --platform darwin-arm64 --out-dir dist
+          #   CC=clang python scripts/build-plugins.py --platform darwin-amd64 --out-dir dist
+          # and can be uploaded to the release with `gh release upload`.
     steps:
       - uses: actions/checkout@v4
 
@@ -247,7 +248,13 @@ jobs:
           release_dir = pathlib.Path("release-assets")
           index = json.loads((release_dir / "index.json").read_text(encoding="utf-8-sig"))
           plugins = index.get("plugins", [])
-          expected_platforms = set(pc.PLATFORM_ORDER)
+          expected_platforms = {
+              "windows-amd64",
+              "linux-amd64",
+              "linux-arm64",
+              "linux-musl-amd64",
+              "linux-musl-arm64",
+          }
           expected_ids = {
               p.name for p in pathlib.Path("dist").iterdir() if p.is_dir()
           }
